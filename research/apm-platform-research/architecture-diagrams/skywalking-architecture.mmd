@@ -1,0 +1,33 @@
+flowchart LR
+    subgraph App["Instrumented JVM (Spring MVC / Tomcat)"]
+        Agent["SkyWalking Java Agent (-javaagent)\nByte Buddy + AgentClassLoader\n154 Plugins + 6 Bootstrap Plugins"]
+        Ctx["TracingContext & SW8CarrierItem\n(sw8 HTTP Header)"]
+        JVM["JVMService\n(CPU, Memory, GC, Threads)"]
+    end
+
+    subgraph OAP["SkyWalking OAP Server (Microkernel: ModuleDefine / ModuleProvider)"]
+        Sharing["SharingServerModule\n(Netty gRPC :11800 / Armeria HTTP :12800)"]
+        Rec["Receivers\nTraceReceiver | JVMReceiver | OTelReceiver"]
+        TAL["Trace Analyzer (TAL)\nSwNativeRuleRunner (native-rpc.yaml)"]
+        OAL["OAL / MAL / LAL Engines\n(Javassist Runtime Codegen)"]
+        GQL["GraphQL Query Plugin\n(:12800/graphql)"]
+        Alert["Alarm Core\n(Rules & Webhooks)"]
+    end
+
+    subgraph Storage["Pluggable Storage (StorageDAO)"]
+        Banyan["BanyanDB (Default)\n:17912"]
+        ES["Elasticsearch\n:9200"]
+        JDBC["PostgreSQL / MySQL / H2"]
+    end
+
+    UI["SkyWalking Booster / Horizon UI\n(:8080 -> GraphQL :12800)"]
+
+    Agent -- "gRPC SegmentObject" --> Sharing
+    JVM -- "gRPC JVMMetricCollection" --> Sharing
+    Sharing --> Rec
+    Rec --> TAL
+    TAL --> OAL
+    OAL --> Storage
+    GQL --> Storage
+    OAL --> Alert
+    UI -- "POST /graphql" --> GQL

@@ -1,0 +1,42 @@
+flowchart TB
+    subgraph Targets["Monitored Workloads"]
+        JavaApp["Java Enterprise Apps (Spring MVC / Tomcat)\nCustom Java APM Agent (-javaagent, Byte Buddy + OTel API)"]
+        OtherApps["Future Polyglot Apps (.NET, Node.js, Python)\nOpenTelemetry SDKs"]
+        Infra["Host / Container / DB Metrics\nOTel Collector (Hostmetrics + Prometheus)"]
+    end
+
+    subgraph Ingestion["Telemetry Plane (Stateless Collectors)"]
+        OTLPIn["OTLP Ingestion Gateway (gRPC :4317 / HTTP :4318)\nAuth (API Key/mTLS) + Rate Limiting + Validation"]
+        Kafka["Apache Kafka (Optional Buffer for >50k spans/s)\nTopic Partitioning by tenant_id + trace_id"]
+        Processor["Stream Processor / OTel Collector\nPII Scrubbing + Tail Sampling + RED/Service-Map Aggregation"]
+    end
+
+    subgraph Storage["Polyglot Storage Tier"]
+        CH["ClickHouse\nTraces, High-Cardinality Spans, Logs, Rollup Metrics"]
+        PG["PostgreSQL\nControl Plane: Tenants, Apps, RBAC, Alerts, Dashboards"]
+        Redis["Redis (Optional)\nSession/Query Cache & Alert State"]
+    end
+
+    subgraph Control["Control & Analytics Plane (Modular Spring Boot 3 / Java 21)"]
+        API["REST / GraphQL API Gateway\nSpring Security (OIDC/SAML + RBAC)"]
+        QuerySvc["Query & Topology Service\nSQL Builder -> ClickHouse"]
+        AlertSvc["Alerting & Baseline Engine\nStatic Thresholds + EWMA/Seasonal Anomaly"]
+        AgentCfg["Agent Control Service\nDynamic Sampling & Instrumentation Rules"]
+    end
+
+    UI["Enterprise APM Console\nReact 18 + TypeScript + Vite + uPlot/ECharts"]
+
+    JavaApp -- "OTLP/gRPC" --> OTLPIn
+    OtherApps -- "OTLP/gRPC" --> OTLPIn
+    Infra -- "OTLP/gRPC" --> OTLPIn
+    OTLPIn --> Processor
+    OTLPIn -. "High-Scale Mode" .-> Kafka -.-> Processor
+    Processor --> CH
+    API --> QuerySvc --> CH
+    API --> PG
+    API --> Redis
+    AlertSvc --> QuerySvc
+    AlertSvc --> PG
+    AgentCfg --> PG
+    AgentCfg -. "Dynamic Config" .-> JavaApp
+    UI --> API

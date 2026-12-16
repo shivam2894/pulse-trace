@@ -1,0 +1,32 @@
+server:
+  port: ${SERVER_PORT:8080}
+  tomcat:
+    threads:
+      # Control-plane HTTP thread pool, isolated from telemetryIngestionExecutor
+      max: ${CONTROL_PLANE_MAX_THREADS:64}
+      min-spare: 8
+
+spring:
+  application:
+    name: apm-server
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:apm_control}
+    username: ${POSTGRES_USER:apm_user}
+    password: ${POSTGRES_PASSWORD:}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+apm:
+  storage:
+    clickhouse:
+      url: jdbc:clickhouse://${CLICKHOUSE_HOST:localhost}:${CLICKHOUSE_HTTP_PORT:8123}/${CLICKHOUSE_DB:apm_telemetry}
+      username: ${CLICKHOUSE_USER:apm_ch_user}
+      password: ${CLICKHOUSE_PASSWORD:}
+      trace-retention-days: 7
+      metric-retention-days: 30
+  ingestion:
+    core-pool-size: ${INGESTION_CORE_THREADS:4}
+    max-pool-size: ${INGESTION_MAX_THREADS:16}
+    queue-capacity: ${INGESTION_QUEUE_CAPACITY:1024}
+    max-spans-per-second-per-tenant: ${INGESTION_MAX_SPANS_PER_SEC:10000}

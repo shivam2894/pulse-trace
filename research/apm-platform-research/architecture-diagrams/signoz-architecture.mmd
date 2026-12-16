@@ -1,0 +1,37 @@
+flowchart LR
+    subgraph App["Instrumented JVM"]
+        OTelAgent["OpenTelemetry Java Agent (-javaagent)\nByte Buddy + Muzzle + Classloader Isolation"]
+        OTelSDK["OTel SDK\n(W3C traceparent / OTLP Exporters)"]
+    end
+
+    subgraph Collector["SigNoz OTel Collector (signoz-otel-collector)"]
+        OTLP["OTLP Receiver\n(gRPC :4317 / HTTP :4318)"]
+        Proc["Processors\nbatch | resourcedetection | signozspanmetrics/delta"]
+        Exp["Exporters\nclickhousetraces | signozclickhousemetrics | clickhouselogsexporter"]
+    end
+
+    subgraph ClickHouse["ClickHouse Cluster"]
+        CHTraces["signoz_traces\n(signoz_index_v3, dependency_graph_minutes_v2)"]
+        CHMetrics["signoz_metrics\n(samples_v4, exp_hist, time_series_v4)"]
+        CHLogs["signoz_logs\n(logs_v2, tag_attributes_v2)"]
+    end
+
+    subgraph Backend["SigNoz Go Monolith (:8080)"]
+        API["API Server (gorilla/mux)\nIdentN (JWT/API Key) + OpenFGA AuthZ"]
+        QB["Query Service & QBv5\n(ANTLR4 -> ClickHouse SQL)"]
+        Ruler["Ruler & Alertmanager\n(Threshold / PromQL / EE Anomaly)"]
+        OpAMP["OpAMP WebSocket (:4320)\nPipeline Config Push"]
+        SQLStore["Metadata Store\n(SQLite WAL / PostgreSQL via Bun)"]
+    end
+
+    UI["SigNoz React/Vite UI\n(Ant Design + uPlot + react-force-graph-2d)"]
+
+    OTelAgent --> OTelSDK
+    OTelSDK -- "OTLP gRPC/HTTP" --> OTLP
+    OTLP --> Proc --> Exp
+    Exp --> CHTraces & CHMetrics & CHLogs
+    OpAMP -. "Config Push" .-> Collector
+    QB --> CHTraces & CHMetrics & CHLogs
+    Ruler --> QB
+    API --> QB & SQLStore
+    UI -- "REST /api/v1..v5" --> API

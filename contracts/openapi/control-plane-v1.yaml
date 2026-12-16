@@ -1,0 +1,293 @@
+openapi: 3.0.3
+info:
+  title: Enterprise APM Control Plane API
+  version: 1.0.0
+  description: |
+    Phase 0 Control Plane API contract for application registration, environment mapping,
+    API key issuance, agent heartbeats, and central agent configuration.
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local development control plane
+tags:
+  - name: Applications
+  - name: Agents
+paths:
+  /applications:
+    post:
+      tags: [Applications]
+      summary: Register a new monitored application
+      operationId: registerApplication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterApplicationRequest'
+      responses:
+        '201':
+          description: Application registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: Duplicate serviceName within tenant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+    get:
+      tags: [Applications]
+      summary: List registered applications
+      operationId: listApplications
+      parameters:
+        - name: environment
+          in: query
+          schema:
+            type: string
+            pattern: '^[a-z0-9-]+$'
+      responses:
+        '200':
+          description: Paginated application list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApplicationResponse'
+
+  /applications/{applicationId}/api-keys:
+    post:
+      tags: [Applications]
+      summary: Issue an ingestion API key for an application
+      operationId: createApiKey
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApiKeyRequest'
+      responses:
+        '201':
+          description: API key created (plaintext secret returned once)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateApiKeyResponse'
+        '404':
+          description: Application not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+  /agents/heartbeat:
+    post:
+      tags: [Agents]
+      summary: Report agent instance liveness and JVM metadata
+      operationId: agentHeartbeat
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentHeartbeatRequest'
+      responses:
+        '204':
+          description: Heartbeat recorded
+        '401':
+          description: Invalid or revoked API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+  /agents/config:
+    get:
+      tags: [Agents]
+      summary: Fetch central agent configuration with ETag caching
+      operationId: getAgentConfig
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: If-None-Match
+          in: header
+          schema:
+            type: string
+        - name: serviceName
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: environment
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current agent configuration
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentConfigResponse'
+        '304':
+          description: Configuration unchanged
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-APM-API-Key
+  schemas:
+    RegisterApplicationRequest:
+      type: object
+      required: [name, serviceName, language]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        serviceName:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9._-]{1,98}[a-z0-9]$'
+        language:
+          type: string
+          enum: [java, dotnet, nodejs, python, go]
+        environment:
+          type: string
+          default: default
+          pattern: '^[a-z0-9-]+$'
+        description:
+          type: string
+          maxLength: 500
+    ApplicationResponse:
+      type: object
+      required: [id, tenantId, name, serviceName, language, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        serviceName:
+          type: string
+        language:
+          type: string
+        description:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    CreateApiKeyRequest:
+      type: object
+      required: [label]
+      properties:
+        label:
+          type: string
+          minLength: 2
+          maxLength: 80
+    CreateApiKeyResponse:
+      type: object
+      required: [id, keyPrefix, rawKey, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        keyPrefix:
+          type: string
+        rawKey:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    AgentHeartbeatRequest:
+      type: object
+      required: [instanceId, serviceName, environment, hostName, agentVersion, runtimeVersion]
+      properties:
+        instanceId:
+          type: string
+          minLength: 4
+          maxLength: 128
+        serviceName:
+          type: string
+        environment:
+          type: string
+        hostName:
+          type: string
+        agentVersion:
+          type: string
+        runtimeVersion:
+          type: string
+    AgentConfigResponse:
+      type: object
+      required: [versionEtag, samplingRate, slowRequestThresholdMs, captureSqlParameters]
+      properties:
+        versionEtag:
+          type: string
+        samplingRate:
+          type: number
+          minimum: 0.0
+          maximum: 1.0
+        slowRequestThresholdMs:
+          type: integer
+          minimum: 1
+        captureSqlParameters:
+          type: boolean
+          default: false
+        urlNormalizationRules:
+          type: array
+          items:
+            type: string
+    ApiErrorResponse:
+      type: object
+      required: [timestamp, status, error, code, message, path]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+        error:
+          type: string
+        code:
+          type: string
+        message:
+          type: string
+        path:
+          type: string
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              message:
+                type: string

@@ -1,0 +1,23 @@
+sequenceDiagram
+    autonumber
+    participant JVM as Target JVM (Tomcat + Spring MVC)
+    participant Agent as Java APM Agent (-javaagent)
+    participant DB as JDBC / H2 / Postgres
+    participant Ingest as Telemetry Collector (OTLP/gRPC)
+    participant Store as ClickHouse / Storage
+    participant Query as Query & Alert Engine
+    participant UI as APM Web Console
+
+    JVM->>Agent: 1. JVM startup -> premain(agentArgs, Instrumentation)
+    Agent->>Agent: 2. Load config, isolate ClassLoader, register Byte Buddy ClassFileTransformer
+    Note over JVM,Agent: Classes transformed on load (DispatcherServlet, JDBC Driver, HttpClient)
+    JVM->>Agent: 3. Incoming HTTP GET /api/orders -> Entry Span created (traceId, spanId)
+    Agent->>DB: 4. JDBC PreparedStatement.execute() intercepted -> Exit/Client DB Span (db.statement)
+    DB-->>Agent: 5. ResultSet / SQLException -> Span duration & error recorded
+    Agent->>Agent: 6. Controller returns HTTP 200 -> Root Span & TraceSegment completed
+    Agent->>Ingest: 7. Async batch export (OTLP/gRPC or NDJSON)
+    Ingest->>Store: 8. Validate, enrich, compute RED/topology metrics, batch insert
+    UI->>Query: 9. User opens Service Overview / Trace Waterfall
+    Query->>Store: 10. Execute time-bucketed aggregation / traceId lookup
+    Store-->>UI: 11. Render latency percentiles, service map, and span waterfall
+    Query->>Query: 12. Scheduled rule evaluates p95/error-rate -> fires Alert if breached

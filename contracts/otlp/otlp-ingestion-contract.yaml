@@ -1,0 +1,74 @@
+contract_version: "1.0.0"
+protocol: "OpenTelemetry Protocol (OTLP)"
+specification_alignment: "OTLP v1.3+ / OpenTelemetry Semantic Conventions v1.28+"
+
+endpoints:
+  grpc:
+    port: 4317
+    services:
+      - opentelemetry.proto.collector.trace.v1.TraceService/Export
+      - opentelemetry.proto.collector.metrics.v1.MetricsService/Export
+      - opentelemetry.proto.collector.logs.v1.LogsService/Export
+    max_recv_msg_size_bytes: 4194304 # 4 MiB default, configurable up to 64 MiB
+  http:
+    port: 4318
+    content_types:
+      - application/x-protobuf
+      - application/json
+    routes:
+      - method: POST
+        path: /v1/traces
+      - method: POST
+        path: /v1/metrics
+      - method: POST
+        path: /v1/logs
+    max_request_body_bytes: 16777216 # 16 MiB
+
+authentication:
+  header: "X-APM-API-Key"
+  alternative_header: "Authorization: Bearer <api-key>"
+  validation: "SHA-256 hash lookup against active api_keys; tenant_id derived from key."
+
+required_resource_attributes:
+  - key: "service.name"
+    type: "string"
+    constraints: "Non-empty, <= 100 chars, matches registered application service_name"
+  - key: "deployment.environment.name"
+    type: "string"
+    default: "default"
+    constraints: "Lowercase alphanumeric + hyphen, <= 64 chars"
+  - key: "service.instance.id"
+    type: "string"
+    recommended: true
+  - key: "telemetry.sdk.language"
+    type: "string"
+    recommended: true
+
+trace_context_and_correlation:
+  propagation_headers:
+    - "traceparent" # W3C Trace Context: 00-<32-hex-traceId>-<16-hex-spanId>-<2-hex-flags>
+    - "tracestate"
+    - "baggage"
+  timestamps: "UTC nanoseconds since Unix epoch (fixed64 in OTLP -> DateTime64(9) in ClickHouse)"
+  log_correlation: "Logs MUST carry trace_id and span_id (or MDC fields) when emitted inside an active span."
+
+validation_and_cardinality_limits:
+  max_spans_per_batch: 10000
+  max_attributes_per_span: 64
+  max_attribute_value_length: 4096
+  max_events_per_span: 64
+  high_cardinality_guardrails:
+    - "http.route MUST be parameterized (e.g. /api/orders/{id}), never raw /api/orders/12345 as span name"
+    - "db.statement MUST have SQL literals parameterized before export"
+
+error_handling:
+  grpc_codes:
+    UNAUTHENTICATED: "Missing or invalid X-APM-API-Key"
+    INVALID_ARGUMENT: "Malformed protobuf or missing service.name"
+    RESOURCE_EXHAUSTED: "Per-tenant ingestion rate limit or queue budget exceeded"
+  http_codes:
+    400: "Malformed payload or validation failure"
+    401: "Missing or invalid API key"
+    413: "Payload exceeds max_request_body_bytes"
+    429: "Rate limit exceeded (Retry-After header set)"
+    503: "Ingestion buffer saturated (backpressure)"

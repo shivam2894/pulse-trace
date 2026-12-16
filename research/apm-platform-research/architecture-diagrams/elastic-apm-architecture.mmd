@@ -1,0 +1,29 @@
+flowchart LR
+    subgraph App["Instrumented JVM"]
+        ElasticAgent["Elastic APM Java Agent (-javaagent / agentmain)\nByte Buddy + IndyBootstrap + ShadedClassLoader"]
+        Metrics["Builtin JVM Metrics\n(JvmGcMetrics, JvmMemoryMetrics, ThreadMetrics)"]
+        Reporter["IntakeV2ReportingEventHandler\n(DslJsonSerializer NDJSON)"]
+    end
+
+    subgraph Server["Elastic APM Server (:8200, HTTP/gRPC gmux)"]
+        Intake["Intake APIs\n/intake/v2/events | /v1/traces | /config/v1/agents"]
+        Proc["Model Processors\nGroupingKey (xxhash) | LibraryFrame | DropUnsampled"]
+        Agg["Aggregation Processor (x-pack)\n1m / 10m / 60m Service Maps & RED Metrics"]
+        Tail["Tail-Based Sampling (x-pack)\nEmbedded Pebble DB + PubSub"]
+        DocApp["go-docappender/v2\n(Bulk 1 MiB / 1s)"]
+    end
+
+    subgraph ES["Elasticsearch (:9200)"]
+        DS["Data Streams\ntraces-apm-* | metrics-apm.* | logs-apm.*"]
+        ILM["ILM / Data Stream Lifecycle\n& @custom Component Templates"]
+    end
+
+    Kibana["Kibana APM Plugin (:5601)\nReact UI + Server Routes + ES|QL / Lens"]
+
+    ElasticAgent --> Reporter
+    Metrics --> Reporter
+    Reporter -- "POST /intake/v2/events (NDJSON)" --> Intake
+    Intake --> Proc --> Agg --> Tail --> DocApp
+    DocApp --> DS
+    Kibana -- "ES Queries & ES|QL" --> DS
+    Intake -. "Central Config Poll" .-> Kibana

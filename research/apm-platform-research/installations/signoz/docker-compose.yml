@@ -1,0 +1,16 @@
+services:
+  signoz:
+    image: signoz/signoz-standalone:latest
+    container_name: signoz-standalone
+    privileged: true
+    ports:
+      - "8080:8080"
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - signoz-clickhouse:/var/lib/clickhouse
+      - signoz-data:/var/lib/signoz
+
+volumes:
+  signoz-clickhouse:
+  signoz-data:

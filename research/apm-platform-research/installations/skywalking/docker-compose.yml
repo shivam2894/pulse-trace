@@ -1,0 +1,27 @@
+services:
+  oap:
+    image: apache/skywalking-oap-server:10.1.0
+    container_name: sw-oap
+    ports:
+      - "11800:11800"
+      - "12800:12800"
+    environment:
+      SW_STORAGE: h2
+      JAVA_OPTS: "-Xms1024m -Xmx1024m"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "cat < /dev/null > /dev/tcp/127.0.0.1/12800"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  ui:
+    image: apache/skywalking-ui:10.1.0
+    container_name: sw-ui
+    depends_on:
+      oap:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      SW_OAP_ADDRESS: http://oap:12800

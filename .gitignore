@@ -1,0 +1,26 @@
+# Build artifacts
+**/target/
+**/build/
+*.jar
+*.war
+*.tgz
+*.tar.gz
+*.zip
+
+# Node / Frontend
+**/node_modules/
+**/dist/
+**/.vite/
+
+# Environment & Secrets
+.env
+**/.env
+*.local
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Downloaded third-party research repos & binary agents (reproducible via research/README.md)
+research/apm-platform-research/downloads/

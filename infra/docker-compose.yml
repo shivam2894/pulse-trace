@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: apm-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-apm_control}
+      POSTGRES_USER: ${POSTGRES_USER:-apm_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-apm_local_dev_password}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - apm_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-apm_user} -d ${POSTGRES_DB:-apm_control}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.12.5
+    container_name: apm-clickhouse
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-apm_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-apm_ch_user}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-apm_ch_local_dev_password}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "127.0.0.1:${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
+    volumes:
+      - apm_ch_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  apm_pg_data:
+  apm_ch_data:
