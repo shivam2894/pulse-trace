@@ -372,6 +372,11 @@ start_obi() {
     net_args=(--network host)
   fi
 
+  local ebpf_extra=""
+  if [[ "${OBI_PROFILE}" == "tuned-wakeup-500" ]]; then
+    ebpf_extra=$'  wakeup_len: 500\n  batch_length: 100'
+  fi
+
   cat <<EOF > "${OUT_DIR}/obi-bench-config.yaml"
 discovery:
   exclude_otel_instrumented_services: true
@@ -382,6 +387,7 @@ discovery:
 
 ebpf:
   track_request_headers: false
+${ebpf_extra}
 
 otel_traces_export:
   endpoint: ${endpoint}

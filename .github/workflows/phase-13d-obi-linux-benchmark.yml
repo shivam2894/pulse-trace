@@ -25,6 +25,7 @@ on:
         type: choice
         options:
           - standard-excl-proxies
+          - tuned-wakeup-500
           - host-network
 
 permissions:
@@ -74,7 +75,7 @@ jobs:
             exit 1
           fi
           case "${INPUT_OBI_PROFILE}" in
-            standard-excl-proxies|host-network) ;;
+            standard-excl-proxies|tuned-wakeup-500|host-network) ;;
             *)
               echo "Invalid obi_profile" >&2
               exit 1

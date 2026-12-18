@@ -23,8 +23,8 @@ def _make_sample(ts, include_obi=False, mem=25.0, cpu=12.0):
 
 def _make_valid_telemetry(fp):
     records = [
-        {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "go_app"}}]}, "scopeSpans": [{"spans": [{"name": "GET /api/work"}]}]}]},
-        {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "node_app"}}]}, "scopeSpans": [{"spans": [{"name": "GET /work"}]}]}]},
+        {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "go_app"}}]}, "scopeSpans": [{"spans": [{"name": "GET /api/work", "traceId": "trace-shared-1"}]}]}]},
+        {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "node_app"}}]}, "scopeSpans": [{"spans": [{"name": "GET /work", "traceId": "trace-shared-1"}]}]}]},
         {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "go_app"}}]}, "scopeMetrics": [{"metrics": [{"name": "http.server.request.duration", "histogram": {"dataPoints": [{"count": "10"}]}}]}]}]},
     ]
     for r in records:
@@ -185,6 +185,12 @@ class TestBenchmarkAudit(unittest.TestCase):
             self.assertFalse(res["telemetry_ok"])
             self.assertEqual(res["workload_metric_data_points"], 0)
             self.assertIn("unrelated-service", res["unrelated_services"])
+
+            with open(tel, "w") as fp:
+                _make_valid_telemetry(fp)
+            res_valid = benchmark_lib.verify_otlp_telemetry_file(tel)
+            self.assertTrue(res_valid["telemetry_ok"])
+            self.assertEqual(res_valid["shared_trace_ids"], 1)
 
     def test_numerical_integrity_and_variance_qualification(self):
         with tempfile.TemporaryDirectory() as td:

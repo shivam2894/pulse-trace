@@ -352,6 +352,8 @@ def verify_otlp_telemetry_file(tel_path: str) -> Dict[str, Any]:
     service_names: Set[str] = set()
     metric_service_names: Set[str] = set()
     unrelated_services: Set[str] = set()
+    go_trace_ids: Set[str] = set()
+    node_trace_ids: Set[str] = set()
 
     with open(tel_path, encoding="utf-8") as fp:
         for raw_line in fp:
@@ -382,8 +384,14 @@ def verify_otlp_telemetry_file(tel_path: str) -> Dict[str, Any]:
                             rec_spans += len(spans)
                             if svc in GO_SERVICES:
                                 go_spans += len(spans)
+                                for sp in spans:
+                                    if isinstance(sp, dict) and sp.get("traceId"):
+                                        go_trace_ids.add(str(sp["traceId"]))
                             elif svc in NODE_SERVICES:
                                 node_spans += len(spans)
+                                for sp in spans:
+                                    if isinstance(sp, dict) and sp.get("traceId"):
+                                        node_trace_ids.add(str(sp["traceId"]))
                             elif svc:
                                 unrelated_services.add(svc)
                 if rec_spans > 0:
@@ -439,6 +447,7 @@ def verify_otlp_telemetry_file(tel_path: str) -> Dict[str, Any]:
         "total_spans": total_spans,
         "go_workload_spans": go_spans,
         "node_workload_spans": node_spans,
+        "shared_trace_ids": len(go_trace_ids & node_trace_ids),
         "valid_metrics_records": valid_metrics_records,
         "metric_data_points": metric_data_points,
         "workload_metric_data_points": workload_metric_data_points,
@@ -789,7 +798,7 @@ def write_summary_md(assessment: Dict[str, Any], path: str) -> None:
         fp.write(f"- **Variance Qualification:** {assessment['variance_qualification']}\n")
         fp.write(f"- **Iteration Completeness:** {ic['baseline_found']}/{ic['expected_iterations']} baseline, {ic['obi_found']}/{ic['expected_iterations']} OBI (complete={ic['complete']})\n")
         fp.write(f"- **Execution Order:** `{', '.join(assessment['execution_order'])}`\n")
-        fp.write(f"- **Discovered OTLP Services:** `{tv['discovered_services']}` (go_spans={tv['go_workload_spans']}, node_spans={tv['node_workload_spans']}, valid_metrics_records={tv['valid_metrics_records']}, go_dps={tv['go_metric_data_points']}, node_dps={tv['node_metric_data_points']})\n")
+        fp.write(f"- **Discovered OTLP Services:** `{tv['discovered_services']}` (go_spans={tv['go_workload_spans']}, node_spans={tv['node_workload_spans']}, shared_trace_ids={tv.get('shared_trace_ids', 0)}, valid_metrics_records={tv['valid_metrics_records']}, go_dps={tv['go_metric_data_points']}, node_dps={tv['node_metric_data_points']})\n")
         fp.write(f"- **CPU Overhead:** {ov['cpu_overhead_pct']}% (Target: < 2.0%)\n")
         fp.write(f"- **p95 Latency Overhead:** {ov['p95_overhead_pct']}% (Target: < 2.0%)\n")
         fp.write(f"- **p50 / p99 Overhead:** {ov['p50_overhead_pct']}% / {ov['p99_overhead_pct']}%\n")
