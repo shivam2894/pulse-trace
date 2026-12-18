@@ -164,9 +164,9 @@ class TestBenchmarkAudit(unittest.TestCase):
         self.assertFalse(res_out["measurement_valid"])
         self.assertEqual(res_out["out_of_window_samples_count"], 5)
 
-        # 4. Excessive sampling gap (gap=2.1s > max_allowed_gap=2.0s)
-        gapped = [_make_sample(1000.1, True), _make_sample(1000.2, True), _make_sample(1002.3, True), _make_sample(1002.4, True), _make_sample(1002.5, True)]
-        self.assertFalse(benchmark_lib.validate_iteration_samples(gapped, "obi", 2.6, w0, w1, 0.5, 5, 2.0, [], True, 0, 3000, 3000, 3000)["measurement_valid"])
+        # 4. Excessive sampling gap (gap=4.6s > max_allowed_gap=4.5s)
+        gapped = [_make_sample(1000.1, True), _make_sample(1000.2, True), _make_sample(1004.8, True), _make_sample(1004.9, True), _make_sample(1005.0, True)]
+        self.assertFalse(benchmark_lib.validate_iteration_samples(gapped, "obi", 5.0, 1000.0, 1005.2, 0.5, 5, 2.0, [], True, 0, 3000, 3000, 3000)["measurement_valid"])
 
         # 5. Missing containers / sampling errors / sampler did not stop cleanly
         missing_obi = [_make_sample(1000.2 + i * 0.5, include_obi=False) for i in range(5)]

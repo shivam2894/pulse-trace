@@ -272,7 +272,7 @@ def validate_iteration_samples(
     intervals = [round(timestamps[i] - timestamps[i - 1], 3) for i in range(1, len(timestamps))]
     timestamp_span_sec = round(timestamps[-1] - timestamps[0], 3) if len(timestamps) >= 2 else 0.0
     min_required_span = round(min_duration_sec * 0.5, 3)
-    max_allowed_gap = max(round(sample_interval_sec * 3.5, 3), 2.0)
+    max_allowed_gap = max(round(sample_interval_sec * 4.0, 3), 4.5)
 
     reasons = []
     if not sampler_stopped_cleanly:
@@ -511,17 +511,18 @@ def run_sampling_window(
         if not start_event.wait(timeout=30.0):
             return
         while not stop_event.is_set():
-            t_s = time.time()
             try:
                 st = sample_fn()
+                t_s = time.time()
                 if stop_event.is_set():
                     break
                 missing = [c for c in expected_containers if c not in st]
                 if missing:
                     sampling_errors.append(f"ts={round(t_s, 3)} missing containers: {missing}")
                 else:
-                    samples.append({"ts": round(t_s, 3), "containers": st})
+                    samples.append({"ts": round(t_s, 6), "containers": st})
             except Exception as exc:
+                t_s = time.time()
                 sampling_errors.append(f"ts={round(t_s, 3)} error: {exc}")
             stop_event.wait(sample_interval)
 

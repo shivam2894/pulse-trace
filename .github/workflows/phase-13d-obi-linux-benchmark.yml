@@ -9,9 +9,9 @@ on:
         default: '3'
         type: string
       request_count:
-        description: 'HTTP requests per iteration (100-20000)'
+        description: 'HTTP requests per iteration (100-50000)'
         required: false
-        default: '12000'
+        default: '30000'
         type: string
       concurrency:
         description: 'Concurrent workers per iteration (1-50)'
@@ -65,8 +65,8 @@ jobs:
             echo "Invalid iterations: must be integer 3..10" >&2
             exit 1
           fi
-          if ! [[ "${INPUT_REQUEST_COUNT}" =~ ^[0-9]+$ ]] || (( INPUT_REQUEST_COUNT < 100 || INPUT_REQUEST_COUNT > 20000 )); then
-            echo "Invalid request_count: must be integer 100..20000" >&2
+          if ! [[ "${INPUT_REQUEST_COUNT}" =~ ^[0-9]+$ ]] || (( INPUT_REQUEST_COUNT < 100 || INPUT_REQUEST_COUNT > 50000 )); then
+            echo "Invalid request_count: must be integer 100..50000" >&2
             exit 1
           fi
           if ! [[ "${INPUT_CONCURRENCY}" =~ ^[0-9]+$ ]] || (( INPUT_CONCURRENCY < 1 || INPUT_CONCURRENCY > 50 )); then

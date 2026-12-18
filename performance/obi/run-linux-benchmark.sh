@@ -7,11 +7,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ITERATIONS="${BENCH_ITERATIONS:-3}"
-REQUEST_COUNT="${BENCH_REQUEST_COUNT:-12000}"
+REQUEST_COUNT="${BENCH_REQUEST_COUNT:-30000}"
 CONCURRENCY="${BENCH_CONCURRENCY:-10}"
 OBI_PROFILE="${BENCH_OBI_PROFILE:-standard-excl-proxies}"
 WARMUP_REQUESTS="${BENCH_WARMUP_REQUESTS:-30}"
-SAMPLE_INTERVAL_SEC="${BENCH_SAMPLE_INTERVAL_SEC:-0.5}"
+SAMPLE_INTERVAL_SEC="${BENCH_SAMPLE_INTERVAL_SEC:-0.25}"
 MIN_SAMPLES_PER_ITERATION="${BENCH_MIN_SAMPLES:-5}"
 MIN_DURATION_SEC="${BENCH_MIN_DURATION_SEC:-2.0}"
 OUT_DIR="${BENCH_OUT_DIR:-/tmp/phase-13d-obi-benchmark}"
@@ -390,6 +390,7 @@ otel_traces_export:
 otel_metrics_export:
   endpoint: ${endpoint}
   protocol: grpc
+  interval: 2s
 EOF
 
   if ! docker run --rm "${net_args[@]}" alpine:3.20 sh -c \
@@ -430,6 +431,7 @@ EOF
     -v /sys/kernel/debug:/sys/kernel/debug \
     --tmpfs /tmp \
     -e OTEL_EBPF_EXCLUDE_OTEL_INSTRUMENTED_SERVICES=true \
+    -e OTEL_METRIC_EXPORT_INTERVAL=2000 \
     -e OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=benchmark \
     "${OBI_IMAGE}" -config /etc/obi/config.yaml >/dev/null
 
