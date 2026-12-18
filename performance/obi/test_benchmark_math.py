@@ -343,6 +343,135 @@ class TestBenchmarkAudit(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(td, "preflight.txt")))
             self.assertTrue(os.path.exists(os.path.join(td, "summary.md")))
 
+    def test_f_cgroup_v2_sampling_and_edge_cases(self):
+        # 1. CPU delta calculation & protection against reset / zero dt
+        self.assertEqual(benchmark_lib.compute_cpu_pct_from_usec(1_000_000, 1_500_000, 0.5), 100.0)
+        self.assertIsNone(benchmark_lib.compute_cpu_pct_from_usec(1_500_000, 1_000_000, 0.5))
+        self.assertIsNone(benchmark_lib.compute_cpu_pct_from_usec(1_000_000, 1_500_000, 0.0))
+
+        # 2. CgroupV2Sampler with synthetic cgroup v2 + /proc/<pid>/stat
+        with tempfile.TemporaryDirectory() as td:
+            cg_root = os.path.join(td, "cgroup")
+            proc_root = os.path.join(td, "proc")
+            cg_go = os.path.join(cg_root, "system.slice", "docker-go123.scope")
+            cg_node = os.path.join(cg_root, "docker", "node456")
+            os.makedirs(cg_go)
+            os.makedirs(cg_node)
+            os.makedirs(os.path.join(proc_root, "101"))
+            with open(os.path.join(proc_root, "101", "cgroup"), "w") as fp:
+                fp.write("0::/system.slice/docker-go123.scope\n")
+            with open(os.path.join(proc_root, "101", "stat"), "w") as fp:
+                fp.write("101 (go app) S 1 101 101 0 -1 4194304 10 0 0 0 120 30 0 0 20 0 1 0 100\n")
+            with open(os.path.join(cg_go, "cpu.stat"), "w") as fp:
+                fp.write("usage_usec 1000000\nuser_usec 800000\nsystem_usec 200000\nnr_throttled 0\nthrottled_usec 0\n")
+            with open(os.path.join(cg_go, "memory.current"), "w") as fp:
+                fp.write(str(32 * 1024 * 1024) + "\n")
+            with open(os.path.join(cg_node, "cpu.stat"), "w") as fp:
+                fp.write("usage_usec 500000\n")
+            with open(os.path.join(cg_node, "memory.current"), "w") as fp:
+                fp.write(str(48 * 1024 * 1024) + "\n")
+
+            sampler = benchmark_lib.CgroupV2Sampler(
+                {"pt-bench-go": {"cid": "go123", "pid": 101}, "pt-bench-node": {"cid": "node456", "pid": 999}},
+                cgroup_root=cg_root, proc_root=proc_root,
+            )
+            self.assertEqual(sampler.init_errors, [])
+            time.sleep(0.05)
+            with open(os.path.join(cg_go, "cpu.stat"), "w") as fp:
+                fp.write("usage_usec 1050000\n")
+            with open(os.path.join(cg_node, "cpu.stat"), "w") as fp:
+                fp.write("usage_usec 520000\n")
+            sample = sampler.sample()
+            self.assertGreater(sample["pt-bench-go"]["cpu_pct"], 0.0)
+            self.assertEqual(sample["pt-bench-go"]["mem_usage_mib"], 32.0)
+            self.assertEqual(sample["pt-bench-go"]["proc_stat"]["total_ticks"], 150)
+            self.assertIn("proc_stat_error", sample["pt-bench-node"])
+
+            # Decreasing counter raises explicitly instead of faking 0
+            with open(os.path.join(cg_go, "cpu.stat"), "w") as fp:
+                fp.write("usage_usec 100\n")
+            with self.assertRaises(RuntimeError):
+                sampler.sample()
+
+            # Malformed cpu.stat / missing cgroup dir
+            with open(os.path.join(cg_go, "cpu.stat"), "w") as fp:
+                fp.write("bad_line\n")
+            with self.assertRaises(ValueError):
+                benchmark_lib.read_cgroup_cpu_stat(os.path.join(cg_go, "cpu.stat"))
+            bad_sampler = benchmark_lib.CgroupV2Sampler(
+                {"pt-bench-go": {"cid": "missing"}}, cgroup_root=cg_root, proc_root=proc_root
+            )
+            self.assertTrue(len(bad_sampler.init_errors) > 0)
+
+    def test_g_http_failure_classification_and_pooling(self):
+        import errno as _errno
+        import http.server
+        import socket as _socket
+
+        self.assertEqual(benchmark_lib.classify_http_status(200), None)
+        self.assertEqual(benchmark_lib.classify_http_status(404), "http_4xx")
+        self.assertEqual(benchmark_lib.classify_http_status(502), "http_5xx")
+        self.assertEqual(benchmark_lib.classify_http_exception(OSError(_errno.ECONNREFUSED, "refused")), "connection_refused")
+        self.assertEqual(benchmark_lib.classify_http_exception(OSError(_errno.ECONNRESET, "reset")), "connection_reset")
+        self.assertEqual(benchmark_lib.classify_http_exception(OSError(_errno.EADDRNOTAVAIL, "no ports")), "ephemeral_port_exhaustion")
+        self.assertEqual(benchmark_lib.classify_http_exception(TimeoutError("timed out"), phase="connect"), "connect_timeout")
+        self.assertEqual(benchmark_lib.classify_http_exception(TimeoutError("timed out"), phase="read"), "read_timeout")
+        self.assertEqual(benchmark_lib.classify_http_exception(_socket.gaierror("dns")), "dns_failure")
+        self.assertEqual(benchmark_lib.classify_http_exception(RuntimeError("boom")), "unexpected_exception")
+
+        # Accounting invariant check
+        fb = benchmark_lib.empty_failure_breakdown()
+        fb["http_5xx"] = 2
+        self.assertEqual(benchmark_lib.validate_failure_accounting(10, 8, 2, fb), [])
+        self.assertTrue(len(benchmark_lib.validate_failure_accounting(10, 8, 1, fb)) > 0)
+
+        # Real HTTP keep-alive connection reuse against local ThreadingHTTPServer
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_GET(self):
+                body = b'{"ok":true}'
+                self.send_response(200 if self.path == "/ok" else 502)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        t = __import__("threading").Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        port = srv.server_address[1]
+        client = benchmark_lib.PooledHttpWorkerClient("127.0.0.1", port, timeout_sec=2.0)
+        try:
+            for _ in range(10):
+                ok, cat, _ = client.get("/ok")
+                self.assertTrue(ok)
+                self.assertIsNone(cat)
+            ok502, cat502, _ = client.get("/err")
+            self.assertFalse(ok502)
+            self.assertEqual(cat502, "http_5xx")
+            st = client.stats()
+            self.assertEqual(st["connect_count"], 1)
+            self.assertEqual(st["reuse_count"], 10)
+            self.assertGreater(st["reuse_ratio"], 0.9)
+        finally:
+            client.close_all()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_h_tcp_diagnostics_parsing(self):
+        sample_tcp = (
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+            "   0: 0100007F:1F91 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100\n"
+            "   1: 0100007F:9000 0100007F:1F91 01 00000000:00000000 00:00000000 00000000     0        0 101\n"
+            "   2: 0100007F:9001 0100007F:1F91 06 00000000:00000000 00:00000000 00000000     0        0 102\n"
+            "   3: 0100007F:9002 0100007F:1F91 06 00000000:00000000 00:00000000 00000000     0        0 103\n"
+        )
+        counts = benchmark_lib.parse_proc_net_tcp(sample_tcp)
+        self.assertEqual(counts, {"total": 4, "established": 1, "time_wait": 2, "listen": 1, "other": 0})
+        missing = benchmark_lib.read_linux_tcp_diagnostics("/nonexistent-proc-dir")
+        self.assertFalse(missing["available"])
+
 
 if __name__ == "__main__":
     unittest.main()

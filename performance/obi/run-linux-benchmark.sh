@@ -14,6 +14,8 @@ WARMUP_REQUESTS="${BENCH_WARMUP_REQUESTS:-30}"
 SAMPLE_INTERVAL_SEC="${BENCH_SAMPLE_INTERVAL_SEC:-0.25}"
 MIN_SAMPLES_PER_ITERATION="${BENCH_MIN_SAMPLES:-5}"
 MIN_DURATION_SEC="${BENCH_MIN_DURATION_SEC:-2.0}"
+COOLDOWN_SEC="${BENCH_COOLDOWN_SEC:-12}"
+ENABLE_PERF="${BENCH_ENABLE_PERF:-true}"
 OUT_DIR="${BENCH_OUT_DIR:-/tmp/phase-13d-obi-benchmark}"
 
 OBI_IMAGE="otel/ebpf-instrument:v1.0.0@sha256:a68d70e934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02"
@@ -225,7 +227,15 @@ func main() {
 	if target == "" {
 		target = "http://pt-bench-node:3001/work"
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	transport := &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 100,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   5 * time.Second,
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -270,6 +280,32 @@ EOF
     echo "otelcol_image=$(docker inspect --format '{{.Config.Image}} {{.Image}}' pt-bench-otelcol)"
     echo "otelcol_digest=$(docker inspect --format '{{.RepoDigests}}' "${OTELCOL_IMAGE}")"
   } > "${OUT_DIR}/workload-images.txt"
+}
+
+restart_app_workloads() {
+  docker rm -f pt-bench-go pt-bench-node >/dev/null 2>&1 || true
+  if (( COOLDOWN_SEC > 0 )); then
+    sleep "${COOLDOWN_SEC}"
+  fi
+
+  docker run -d --name pt-bench-node --network pt-bench-net \
+    -e OTEL_SERVICE_NAME=node_app \
+    -v "${OUT_DIR}/node_app.js:/app/server.js:ro" \
+    "${NODE_IMAGE}" node /app/server.js >/dev/null
+
+  docker run -d --name pt-bench-go --network pt-bench-net -p 127.0.0.1:18081:8081 \
+    -e NODE_URL=http://pt-bench-node:3001/work \
+    -e OTEL_SERVICE_NAME=go_app \
+    -v "${OUT_DIR}/go_app.go:/app/main.go:ro" \
+    "${GO_IMAGE}" sh -c 'cd /app && go build -o /tmp/go_app main.go && exec /tmp/go_app' >/dev/null
+
+  for _ in $(seq 1 45); do
+    if curl -fsS http://127.0.0.1:18081/api/work >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+  curl -fsS http://127.0.0.1:18081/api/work >/dev/null
 }
 
 verify_obi_caps_and_attachment() {
@@ -477,9 +513,7 @@ import math
 import statistics
 import subprocess
 import sys
-import threading
 import time
-import urllib.request
 import benchmark_lib
 
 reqs = int(sys.argv[1])
@@ -490,36 +524,25 @@ iter_num = int(sys.argv[5])
 sample_interval = float(sys.argv[6])
 min_samples = int(sys.argv[7])
 min_duration = float(sys.argv[8])
-url = "http://127.0.0.1:18081/api/work"
 expected_containers = ["pt-bench-go", "pt-bench-node"] + (["pt-bench-obi"] if mode == "obi" else [])
 
-def parse_mem_mib(mem_str: str) -> float:
-    mem_str = mem_str.strip()
-    if mem_str.endswith("GiB"):
-        return float(mem_str[:-3]) * 1024.0
-    if mem_str.endswith("MiB"):
-        return float(mem_str[:-3])
-    if mem_str.endswith("KiB"):
-        return float(mem_str[:-3]) / 1024.0
-    if mem_str.endswith("B"):
-        return float(mem_str[:-1]) / (1024.0 * 1024.0)
-    raise ValueError(f"Unrecognized memory unit: {mem_str}")
+container_specs = {}
+for name in expected_containers:
+    cid = subprocess.check_output(["docker", "inspect", "--format", "{{.Id}}", name], text=True, timeout=3.0).strip()
+    pid = int(subprocess.check_output(["docker", "inspect", "--format", "{{.State.Pid}}", name], text=True, timeout=3.0).strip())
+    container_specs[name] = {"cid": cid, "pid": pid}
 
-def read_docker_stats():
-    out = subprocess.check_output(
-        ["docker", "stats", "--no-stream", "--format", "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}", *expected_containers],
-        text=True,
-        stderr=subprocess.STDOUT,
-        timeout=3.0,
-    )
-    stats = {}
-    for line in out.strip().splitlines():
-        parts = line.split("|")
-        if len(parts) == 3:
-            cpu = float(parts[1].replace("%", "").strip())
-            mem_mib = parse_mem_mib(parts[2].split("/")[0].strip())
-            stats[parts[0]] = {"cpu_pct": cpu, "mem_usage_mib": round(mem_mib, 2)}
-    return stats
+sampler = benchmark_lib.CgroupV2Sampler(container_specs)
+
+def read_container_tcp_diag(name):
+    try:
+        out = subprocess.check_output(
+            ["docker", "exec", name, "sh", "-c", "cat /proc/net/tcp 2>/dev/null || true"],
+            text=True, timeout=3.0,
+        )
+        return benchmark_lib.parse_proc_net_tcp(out) if out.strip() else {"available": False}
+    except Exception as exc:
+        return {"available": False, "error": str(exc)}
 
 def read_proc_cpu():
     with open("/proc/stat") as fp:
@@ -529,68 +552,71 @@ def read_proc_cpu():
 
 def read_cgroup_throttled():
     total_nr, total_usec = 0, 0
-    for name in expected_containers:
-        cid = subprocess.check_output(["docker", "inspect", "--format", "{{.Id}}", name], text=True, timeout=3.0).strip()
-        for p in (f"/sys/fs/cgroup/system.slice/docker-{cid}.scope/cpu.stat", f"/sys/fs/cgroup/docker/{cid}/cpu.stat"):
-            try:
-                with open(p) as fp:
-                    for line in fp:
-                        if line.startswith("nr_throttled "):
-                            total_nr += int(line.split()[1])
-                        elif line.startswith("throttled_usec "):
-                            total_usec += int(line.split()[1])
-                break
-            except FileNotFoundError:
-                continue
+    for name, cg_dir in sampler.cgroup_dirs.items():
+        try:
+            st = benchmark_lib.read_cgroup_cpu_stat(f"{cg_dir}/cpu.stat")
+            total_nr += st.get("nr_throttled", 0)
+            total_usec += st.get("throttled_usec", 0)
+        except Exception:
+            continue
     return total_nr, total_usec
+
+client = benchmark_lib.PooledHttpWorkerClient("127.0.0.1", 18081, timeout_sec=5.0)
 
 def hit(_):
     t0 = time.perf_counter()
-    try:
-        with urllib.request.urlopen(url, timeout=5) as resp:
-            resp.read()
-            ok = (200 <= resp.status < 300)
-    except Exception:
-        ok = False
-    return (time.perf_counter() - t0) * 1000.0, ok
+    ok, err_cat, err_msg = client.get("/api/work")
+    return (time.perf_counter() - t0) * 1000.0, ok, err_cat, err_msg
 
 def run_workload():
     lats = []
     oks = 0
     fails = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=conc) as ex:
-        futures = [ex.submit(hit, i) for i in range(reqs)]
-        for f in concurrent.futures.as_completed(futures):
-            lat, ok = f.result()
-            lats.append(lat)
-            if ok:
-                oks += 1
-            else:
-                fails += 1
-    return lats, oks, fails
+    breakdown = benchmark_lib.empty_failure_breakdown()
+    failure_samples = []
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=conc) as ex:
+            futures = [ex.submit(hit, i) for i in range(reqs)]
+            for f in concurrent.futures.as_completed(futures):
+                lat, ok, err_cat, err_msg = f.result()
+                lats.append(lat)
+                if ok:
+                    oks += 1
+                else:
+                    fails += 1
+                    cat = err_cat or "unexpected_exception"
+                    breakdown[cat] = breakdown.get(cat, 0) + 1
+                    if err_msg and len(failure_samples) < 20:
+                        failure_samples.append({"category": cat, "detail": err_msg})
+    finally:
+        client.close_all()
+    return lats, oks, fails, breakdown, failure_samples
 
 load_before = open("/proc/loadavg").read().strip()
+tcp_before = {"host": benchmark_lib.read_linux_tcp_diagnostics(), "go_container": read_container_tcp_diag("pt-bench-go")}
 tot0, idle0 = read_proc_cpu()
 th_nr0, th_us0 = read_cgroup_throttled()
 
 win = benchmark_lib.run_sampling_window(
     work_fn=run_workload,
-    sample_fn=read_docker_stats,
+    sample_fn=sampler.sample,
     expected_containers=expected_containers,
     sample_interval=sample_interval,
     join_timeout=5.0,
 )
-latencies, ok_count, fail_count = win["work_result"]
+latencies, ok_count, fail_count, failure_breakdown, failure_samples = win["work_result"]
 elapsed = win["elapsed_sec"]
 window_start_ts = win["window_start_ts"]
 window_end_ts = win["window_end_ts"]
 samples = win["samples"]
 sampling_errors = win["sampling_errors"]
 sampler_stopped_cleanly = win["sampler_stopped_cleanly"]
+reuse_stats = client.stats()
 
 tot1, idle1 = read_proc_cpu()
 th_nr1, th_us1 = read_cgroup_throttled()
 load_after = open("/proc/loadavg").read().strip()
+tcp_after = {"host": benchmark_lib.read_linux_tcp_diagnostics(), "go_container": read_container_tcp_diag("pt-bench-go")}
 host_cpu_pct = round(100.0 * (1.0 - (idle1 - idle0) / max(1, (tot1 - tot0))), 2)
 
 latencies.sort()
@@ -655,11 +681,15 @@ result = {
     "iteration": iter_num,
     "measurement_valid": val_res["measurement_valid"],
     "invalid_reasons": val_res["invalid_reasons"],
-    "memory_metric": "docker_stats_container_memory_usage",
+    "cpu_source": "cgroup_v2_usage_usec",
+    "memory_metric": "cgroup_v2_memory_current",
     "memory_unit": "MiB",
     "total_requests": reqs,
     "successful_requests": ok_count,
     "failed_requests": fail_count,
+    "failure_breakdown": failure_breakdown,
+    "failure_samples": failure_samples,
+    "connection_reuse_stats": reuse_stats,
     "elapsed_sec": round(elapsed, 3),
     "throughput_rps": round(reqs / elapsed, 2) if elapsed > 0 else 0.0,
     "p50_ms": pct(50),
@@ -693,47 +723,140 @@ result = {
     "cgroup_throttled_usec_delta": th_us1 - th_us0,
     "load_before": load_before,
     "load_after": load_after,
+    "tcp_before": tcp_before,
+    "tcp_after": tcp_after,
     "samples": samples,
 }
 with open(out_path, "w") as fp:
     json.dump(result, fp, indent=2)
-print(json.dumps({k: v for k, v in result.items() if k not in ("samples", "sample_timestamps", "sample_intervals_sec")}))
+print(json.dumps({k: v for k, v in result.items() if k not in ("samples", "sample_timestamps", "sample_intervals_sec", "tcp_before", "tcp_after")}))
 PY
 }
 
-echo "=== [1/4] Runner Preflight ==="
+run_optional_perf_profiling() {
+  local prof_status="${OUT_DIR}/profiling-status.json"
+  if [[ "${ENABLE_PERF}" != "true" ]]; then
+    python3 -c "import json; json.dump({'available': False, 'perf_stat_ok': False, 'perf_record_ok': False, 'skip_reason': 'Disabled via BENCH_ENABLE_PERF'}, open('${prof_status}', 'w'), indent=2)"
+    return 0
+  fi
+  if ! command -v perf >/dev/null 2>&1; then
+    python3 -c "import json; json.dump({'available': False, 'perf_stat_ok': False, 'perf_record_ok': False, 'skip_reason': 'perf binary not installed on runner'}, open('${prof_status}', 'w'), indent=2)"
+    return 0
+  fi
+
+  local paranoid
+  paranoid="$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo unknown)"
+  local go_pid obi_pid=""
+  go_pid="$(docker inspect --format '{{.State.Pid}}' pt-bench-go 2>/dev/null || echo 0)"
+  if ! start_obi "prof"; then
+    python3 -c "import json; json.dump({'available': True, 'perf_event_paranoid': '${paranoid}', 'perf_stat_ok': False, 'perf_record_ok': False, 'skip_reason': 'Failed to start OBI for diagnostic profiling'}, open('${prof_status}', 'w'), indent=2)"
+    return 0
+  fi
+  obi_pid="$(docker inspect --format '{{.State.Pid}}' pt-bench-obi 2>/dev/null || echo 0)"
+  local target_pids="${go_pid}"
+  if [[ -n "${obi_pid}" ]] && (( obi_pid > 0 )); then
+    target_pids="${go_pid},${obi_pid}"
+  fi
+
+  # Bounded 5s diagnostic burst separate from strict benchmark iterations
+  python3 - <<'PY' &
+import time, urllib.request
+t_end = time.time() + 5.0
+while time.time() < t_end:
+    try:
+        urllib.request.urlopen("http://127.0.0.1:18081/api/work", timeout=2).read()
+    except Exception:
+        pass
+PY
+  local load_pid=$!
+
+  local stat_ok="false" rec_ok="false" skip_reason=""
+  if perf stat -e task-clock,cycles,instructions,context-switches,cpu-migrations,page-faults -p "${target_pids}" -- sleep 4 > "${OUT_DIR}/perf-stat.txt" 2>&1; then
+    stat_ok="true"
+  else
+    skip_reason="perf stat failed (perf_event_paranoid=${paranoid}); see perf-stat.txt"
+  fi
+  if perf record -F 99 -g -p "${target_pids}" -o "${OUT_DIR}/perf.data" -- sleep 3 > "${OUT_DIR}/perf-record.log" 2>&1; then
+    rec_ok="true"
+    perf report --stdio -i "${OUT_DIR}/perf.data" --percent-limit 1.0 2>/dev/null | head -n 120 > "${OUT_DIR}/perf-report.txt" || true
+  else
+    skip_reason="${skip_reason:+${skip_reason}; }perf record failed (perf_event_paranoid=${paranoid}); see perf-record.log"
+  fi
+  wait "${load_pid}" 2>/dev/null || true
+  stop_obi "prof"
+
+  python3 - "${prof_status}" "${paranoid}" "${target_pids}" "${stat_ok}" "${rec_ok}" "${skip_reason}" <<'PY'
+import json, sys
+out_p, paranoid, target_pids, stat_ok, rec_ok, skip_reason = sys.argv[1:7]
+json.dump({
+    "available": True,
+    "perf_event_paranoid": paranoid,
+    "target_pids": target_pids,
+    "perf_stat_ok": (stat_ok == "true"),
+    "perf_record_ok": (rec_ok == "true"),
+    "skip_reason": skip_reason or None,
+}, open(out_p, "w"), indent=2)
+PY
+}
+
+echo "=== [1/5] Runner Preflight ==="
 if ! write_preflight; then
   echo "PREFLIGHT_BLOCKED: ${STATUS_REASON}"
   cat "${OUT_DIR}/preflight.txt"
   exit 2
 fi
 
-echo "=== [2/4] Starting Workloads (go_app -> node_app) ==="
+echo "=== [2/5] Starting Workloads (go_app -> node_app) ==="
 start_workloads
 
-echo "=== [3/4] Interleaved Baseline & OBI Benchmark (${ITERATIONS} pairs) ==="
+echo "=== [3/5] Balanced Paired Baseline & OBI Benchmark (${ITERATIONS} pairs) ==="
 EXECUTION_ORDER=()
 for i in $(seq 1 "${ITERATIONS}"); do
-  echo "--- Iteration ${i}/${ITERATIONS}: Baseline ---"
-  for _ in $(seq 1 "${WARMUP_REQUESTS}"); do curl -fsS http://127.0.0.1:18081/api/work >/dev/null; done
-  run_load_iteration "baseline" "${i}" "${REQUEST_COUNT}" "${CONCURRENCY}"
-  EXECUTION_ORDER+=("baseline_${i}")
+  if (( i % 2 == 1 )); then
+    echo "--- Pair ${i}/${ITERATIONS}: Baseline then OBI ---"
+    for _ in $(seq 1 "${WARMUP_REQUESTS}"); do curl -fsS http://127.0.0.1:18081/api/work >/dev/null; done
+    run_load_iteration "baseline" "${i}" "${REQUEST_COUNT}" "${CONCURRENCY}"
+    EXECUTION_ORDER+=("baseline_${i}")
 
-  echo "--- Iteration ${i}/${ITERATIONS}: OBI ---"
-  if ! start_obi "${i}"; then
-    echo "OBI_BLOCKED: ${STATUS_REASON}"
-    exit 2
+    restart_app_workloads
+    if ! start_obi "${i}"; then
+      echo "OBI_BLOCKED: ${STATUS_REASON}"
+      exit 2
+    fi
+    for _ in $(seq 1 "${WARMUP_REQUESTS}"); do curl -fsS http://127.0.0.1:18081/api/work >/dev/null; done
+    run_load_iteration "obi" "${i}" "${REQUEST_COUNT}" "${CONCURRENCY}"
+    EXECUTION_ORDER+=("obi_${i}")
+    stop_obi "${i}"
+  else
+    echo "--- Pair ${i}/${ITERATIONS}: OBI then Baseline ---"
+    restart_app_workloads
+    if ! start_obi "${i}"; then
+      echo "OBI_BLOCKED: ${STATUS_REASON}"
+      exit 2
+    fi
+    for _ in $(seq 1 "${WARMUP_REQUESTS}"); do curl -fsS http://127.0.0.1:18081/api/work >/dev/null; done
+    run_load_iteration "obi" "${i}" "${REQUEST_COUNT}" "${CONCURRENCY}"
+    EXECUTION_ORDER+=("obi_${i}")
+    stop_obi "${i}"
+
+    restart_app_workloads
+    for _ in $(seq 1 "${WARMUP_REQUESTS}"); do curl -fsS http://127.0.0.1:18081/api/work >/dev/null; done
+    run_load_iteration "baseline" "${i}" "${REQUEST_COUNT}" "${CONCURRENCY}"
+    EXECUTION_ORDER+=("baseline_${i}")
   fi
-  for _ in $(seq 1 "${WARMUP_REQUESTS}"); do curl -fsS http://127.0.0.1:18081/api/work >/dev/null; done
-  run_load_iteration "obi" "${i}" "${REQUEST_COUNT}" "${CONCURRENCY}"
-  EXECUTION_ORDER+=("obi_${i}")
-  stop_obi "${i}"
+
+  if (( i < ITERATIONS )); then
+    restart_app_workloads
+  fi
 done
 
 sleep 3
 docker logs pt-bench-otelcol > "${OUT_DIR}/otelcol-delivery.log" 2>&1 || true
 
-echo "=== [4/4] Structured Telemetry Verification & Overhead Assessment ==="
+echo "=== [4/5] Optional Diagnostic Native Linux Profiling ==="
+run_optional_perf_profiling || true
+
+echo "=== [5/5] Structured Telemetry Verification & Overhead Assessment ==="
 set +e
 PYTHONPATH="${SCRIPT_DIR}" python3 - "${OUT_DIR}" "${ITERATIONS}" "${REQUEST_COUNT}" "$(IFS=,; echo "${EXECUTION_ORDER[*]}")" <<'PY'
 import json, os, sys, benchmark_lib
