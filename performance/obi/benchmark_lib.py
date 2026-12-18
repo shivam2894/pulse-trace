@@ -113,23 +113,30 @@ def correlate_ebpf_attachment(
 
     before_prog_ids = {p["id"] for p in before_progs if isinstance(p, dict) and isinstance(p.get("id"), int)}
     new_progs = [p for p in after_progs if isinstance(p, dict) and isinstance(p.get("id"), int) and p["id"] not in before_prog_ids]
-
-    # Check whether pids ownership metadata is exposed on newly loaded programs
-    progs_with_pids_field = [p for p in new_progs if isinstance(p.get("pids"), list) and len(p["pids"]) > 0]
-    obi_owned_progs = []
-    for p in new_progs:
-        pids_list = p.get("pids")
-        if isinstance(pids_list, list) and any(
-            isinstance(entry, dict) and entry.get("pid") in obi_pids for entry in pids_list
-        ):
-            obi_owned_progs.append(p)
-    obi_owned_prog_ids = {p["id"] for p in obi_owned_progs}
+    new_prog_ids = {p["id"] for p in new_progs}
 
     before_link_ids = {l["id"] for l in before_links if isinstance(l, dict) and isinstance(l.get("id"), int)}
     new_links = [l for l in after_links if isinstance(l, dict) and l.get("id") not in before_link_ids]
 
     before_perf_keys = {json.dumps(x, sort_keys=True) for x in before_perf}
     new_perf = [x for x in after_perf if isinstance(x, dict) and json.dumps(x, sort_keys=True) not in before_perf_keys]
+
+    # Process-level ownership: either bpftool prog.pids OR bpftool perf.pid matching obi_pids
+    progs_with_pids_field = [p for p in new_progs if isinstance(p.get("pids"), list) and len(p["pids"]) > 0]
+    perf_with_pid_field = [x for x in new_perf if isinstance(x.get("pid"), int) and isinstance(x.get("prog_id"), int)]
+
+    obi_owned_prog_ids: Set[int] = set()
+    for p in new_progs:
+        pids_list = p.get("pids")
+        if isinstance(pids_list, list) and any(
+            isinstance(entry, dict) and entry.get("pid") in obi_pids for entry in pids_list
+        ):
+            obi_owned_prog_ids.add(p["id"])
+    for perf in new_perf:
+        if perf.get("pid") in obi_pids and isinstance(perf.get("prog_id"), int) and perf["prog_id"] in new_prog_ids:
+            obi_owned_prog_ids.add(perf["prog_id"])
+
+    obi_owned_progs = [p for p in new_progs if p["id"] in obi_owned_prog_ids]
 
     before_net_keys = {json.dumps(x, sort_keys=True) for x in before_net}
     new_net_items = [x for x in after_net if json.dumps(x, sort_keys=True) not in before_net_keys]
@@ -175,7 +182,7 @@ def correlate_ebpf_attachment(
         else:
             unattributed_count += 1
 
-    if new_progs and not progs_with_pids_field:
+    if new_progs and not progs_with_pids_field and not perf_with_pid_field:
         classification = "UNVERIFIABLE"
     elif len(obi_owned_prog_ids) == 0:
         classification = "NOT_ATTACHED"

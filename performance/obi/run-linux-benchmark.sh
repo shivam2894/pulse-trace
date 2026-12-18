@@ -7,7 +7,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ITERATIONS="${BENCH_ITERATIONS:-3}"
-REQUEST_COUNT="${BENCH_REQUEST_COUNT:-3000}"
+REQUEST_COUNT="${BENCH_REQUEST_COUNT:-12000}"
 CONCURRENCY="${BENCH_CONCURRENCY:-10}"
 OBI_PROFILE="${BENCH_OBI_PROFILE:-standard-excl-proxies}"
 WARMUP_REQUESTS="${BENCH_WARMUP_REQUESTS:-30}"
@@ -418,13 +418,16 @@ EOF
     --cap-add=BPF \
     --cap-add=PERFMON \
     --cap-add=SYS_PTRACE \
+    --cap-add=SYS_ADMIN \
     --cap-add=DAC_READ_SEARCH \
+    --cap-add=DAC_OVERRIDE \
     --cap-add=NET_RAW \
     --cap-add=CHECKPOINT_RESTORE \
     "${net_args[@]}" \
     -v "${OUT_DIR}/obi-bench-config.yaml:/etc/obi/config.yaml:ro" \
     -v /sys/kernel/btf/vmlinux:/sys/kernel/btf/vmlinux:ro \
     -v /sys/fs/bpf:/sys/fs/bpf \
+    -v /sys/kernel/debug:/sys/kernel/debug \
     --tmpfs /tmp \
     -e OTEL_EBPF_EXCLUDE_OTEL_INSTRUMENTED_SERVICES=true \
     -e OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=benchmark \

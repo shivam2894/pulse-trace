@@ -11,7 +11,7 @@ on:
       request_count:
         description: 'HTTP requests per iteration (100-20000)'
         required: false
-        default: '3000'
+        default: '12000'
         type: string
       concurrency:
         description: 'Concurrent workers per iteration (1-50)'
