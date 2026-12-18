@@ -63,10 +63,12 @@ Phase 13D completes the final planned milestone of Phase 13 by delivering:
   - Executes read-only (`conn.setReadOnly(true)`, `stmt.setQueryTimeout(5)`) vendor `EXPLAIN` (`EXPLAIN (FORMAT JSON)` for PostgreSQL, `EXPLAIN FORMAT=JSON` for MySQL/MariaDB, `SET SHOWPLAN_XML ON` for SQL Server, `EXPLAIN PLAN FOR` + `DBMS_XPLAN.DISPLAY()` for Oracle) and records `DBM_SAFE_EXPLAIN_EXECUTED`.
 
 ## 10. Workstream 13D-3 — Native Linux OBI Benchmark (IMPLEMENTATION COMPLETE — READY FOR HOSTED LINUX EXECUTION)
-- **Hosted Linux Pre-Execution Check (2026-12-18):**
-  - Verified `shivam2894/pulse-trace` (`default_branch=main`, `private=False`).
-  - `GET https://api.github.com/repos/shivam2894/pulse-trace/contents/.github/workflows/phase-13d-obi-linux-benchmark.yml` returned **`HTTP 404 Not Found`** because `.github/workflows/phase-13d-obi-linux-benchmark.yml` and `performance/obi/` exist only in the local uncommitted working tree (`main` @ `b780b9d`) per the no-commit/no-push policy; additionally `gh` CLI is not installed locally.
-  - **13D-3 Hosted Benchmark Status:** **BLOCKED — HOSTED LINUX ENVIRONMENT OR EVIDENCE REQUIREMENT NOT MET** (workflow file not yet present on `origin/main`; no commit/push or workflow trigger performed).
+- **Hosted Linux Benchmark Execution (Run `50336999937`, 2026-12-18):**
+  - **Workflow URL:** `https://github.com/shivam2894/pulse-trace/actions/runs/50336999937` (`workflow_dispatch`, `ubuntu-24.04`, commit `5f57ffd`).
+  - **Artifact:** `phase-13d-obi-linux-benchmark` (ID `17243239978`, `3620` bytes).
+  - **Runner Preflight (PASSED):** `Linux runnervmdxvd2 7.0.0-1020-azure x86_64` (`Ubuntu 24.04.5 LTS`, `4` vCPUs `AMD EPYC 7763`, `15983 MiB` RAM), `/sys/kernel/btf/vmlinux` = `7,320,981` bytes, `bpffs_type=bpf_fs`, `cgroup2fs`, `/usr/sbin/bpftool`, Docker `28.0.4`.
+  - **Exact Failure:** Step `[2/4] Starting Workloads` failed (`exit code 1`) on `docker pull otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02` (`manifest unknown`, truncated/mismatched digest string; valid local digest is `sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0`).
+  - **13D-3 Hosted Benchmark Status:** **BLOCKED — HOSTED LINUX ENVIRONMENT OR EVIDENCE REQUIREMENT NOT MET** (awaiting authorization to fix `OTELCOL_IMAGE` digest in `run-linux-benchmark.sh` and re-run).
 - **Final Validated Implementation (`benchmark_lib.py`, `run-linux-benchmark.sh`, `test_benchmark_math.py`, `.github/workflows/phase-13d-obi-linux-benchmark.yml`):**
   - Process-level eBPF attribution (`ATTACHED_AND_ATTRIBUTED` vs `LOADED_ONLY` vs `NOT_ATTACHED` vs `UNVERIFIABLE`) matching `obi_pids` against `bpftool prog show -j` `pids` and `bpftool link|perf|net show -j`.
   - Numeric iteration ordering (`1..N`, verified up to 10 iterations), mandatory request accounting (`total_requests`, `successful_requests`, `failed_requests`), per-iteration numerical validation (`validate_iteration_numerics` before aggregation), synchronized workload-bounded `0.5s` sampling (`run_sampling_window` with `start_event`/`stop_event`, `MIN_SAMPLES_PER_ITERATION=5`, `MIN_DURATION_SEC=2.0`, timestamp span & gap checks, `sampler_thread.join(timeout=5.0)`), strict resource-level OTLP metric identity (`GO_SERVICES`, `NODE_SERVICES`), and per-iteration log preservation.

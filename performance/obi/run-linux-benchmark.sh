@@ -17,7 +17,7 @@ MIN_DURATION_SEC="${BENCH_MIN_DURATION_SEC:-2.0}"
 OUT_DIR="${BENCH_OUT_DIR:-/tmp/phase-13d-obi-benchmark}"
 
 OBI_IMAGE="otel/ebpf-instrument:v1.0.0@sha256:a68d70e934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02"
-OTELCOL_IMAGE="otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02"
+OTELCOL_IMAGE="otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0"
 NODE_IMAGE="node:20-alpine"
 GO_IMAGE="golang:1.23-alpine"
 

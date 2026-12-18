@@ -83,10 +83,15 @@ Executed `python3 -m unittest performance/obi/test_benchmark_math.py -v` (**7/7 
 
 ---
 
-## 14. Authorized Hosted Linux Pre-Execution Check (2026-12-18)
-- **Repository Verified:** `shivam2894/pulse-trace` (`default_branch=main`, `private=False`).
-- **Workflow Availability Check:** `GET https://api.github.com/repos/shivam2894/pulse-trace/contents/.github/workflows/phase-13d-obi-linux-benchmark.yml` → **`HTTP 404 Not Found`**.
-- **Local CLI Check:** `gh` CLI is not installed (`zsh: command not found: gh`).
-- **Disposition:** **BLOCKED — HOSTED LINUX ENVIRONMENT OR EVIDENCE REQUIREMENT NOT MET**
-  - **Exact Dependency:** `.github/workflows/phase-13d-obi-linux-benchmark.yml` and `performance/obi/` (`benchmark_lib.py`, `run-linux-benchmark.sh`) exist only in the local uncommitted working tree (`main` @ `b780b9d`) and have not been committed/pushed to `origin/main` due to the strict no-commit/no-push restriction.
-  - Per Section 2 & Section 8, execution stopped immediately without committing, pushing, or modifying repository state.
+## 14. Authorized Hosted Linux Benchmark Execution (Run `50336999937`, 2026-12-18)
+- **Workflow Run:** `50336999937` (`https://github.com/shivam2894/pulse-trace/actions/runs/50336999937`), `workflow_dispatch` on `main` (`5f57ffd`).
+- **Artifact:** `phase-13d-obi-linux-benchmark` (ID `17243239978`, `3620` bytes, `sha256:f56f70bee80e20c19ef6c085e3dabc2628e4f2c82f20a2c0a2c5402f62a38569`).
+- **Runner Environment (Preflight PASSED):**
+  - OS / Kernel / Arch: `Ubuntu 24.04.5 LTS`, `7.0.0-1020-azure`, `x86_64`
+  - CPU / Memory: `4` vCPUs (`AMD EPYC 7763`), `15,983 MiB` RAM
+  - Kernel BTF & bpffs: `/sys/kernel/btf/vmlinux` = `7,320,981` bytes; `/sys/fs/bpf` = `bpf_fs`; `cgroup2fs`; `/usr/sbin/bpftool`; Docker `28.0.4`
+- **Failure Evidence:**
+  - `assessment.json`: `{"status": "BLOCKED", "reason": "Aborted unexpectedly with exit code 1."}`
+  - Job log line 160: `Error response from daemon: manifest for otel/opentelemetry-collector-contrib@sha256:f563e1c934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02 not found: manifest unknown`
+  - Root cause: `OTELCOL_IMAGE` in `performance/obi/run-linux-benchmark.sh` had a corrupted digest suffix (valid digest for `otel/opentelemetry-collector-contrib:0.167.0` is `sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0`).
+- **Disposition:** **BLOCKED — HOSTED LINUX ENVIRONMENT OR EVIDENCE REQUIREMENT NOT MET** *(implementation not modified automatically per Section 6; awaiting separate authorization to fix the `OTELCOL_IMAGE` digest and re-run).*
