@@ -353,7 +353,7 @@ flowchart TB
 
 ## 16. Phased Implementation Roadmap (Phases 0–10)
 
-> **Mandatory Engineering Principle (Phases 1–10):** All phases must follow the **Open-Source Reuse & Comprehensive APM Feature Unification** policy tracked in [unified-feature-inventory.md](file:///Users/shivam/Desktop/APM_Tool/docs/roadmap/unified-feature-inventory.md) (Prefer *Direct Reuse → Integrate → Extend → Custom Build*; verify licenses before reuse; never copy proprietary/AGPLv3 code).
+> **Mandatory Engineering Principle (Phases 1–10):** All phases must follow the **Open-Source Reuse & Comprehensive APM Feature Unification** policy tracked in [unified-feature-inventory.md](file:///Users/shivam/Desktop/APM_Tool/docs/roadmap/unified-feature-inventory.md) (Prefer *Direct Reuse / Copy → Integrate → Extend → Custom Build* from our researched repositories and proven OSS projects rather than reinventing functionality).
 
 ### Phase 0: Architecture & Technology Decisions *(Completed — [phase-0-report.md](file:///Users/shivam/Desktop/APM_Tool/docs/roadmap/phase-0/phase-0-report.md))*
 - **Objectives:** Finalize ADRs, ClickHouse/PostgreSQL schemas, OTLP data contracts, and repo scaffolding.

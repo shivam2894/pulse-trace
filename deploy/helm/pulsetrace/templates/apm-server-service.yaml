@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-apm-server
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apm-server
+spec:
+  type: {{ .Values.apmServer.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.apmServer.service.port }}
+      targetPort: http
+  selector:
+    {{- include "pulsetrace.componentSelector" (dict "context" . "component" "apm-server") | nindent 4 }}

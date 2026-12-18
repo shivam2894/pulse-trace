@@ -1,0 +1,157 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-apm-server
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apm-server
+spec:
+  replicas: {{ .Values.apmServer.replicas }}
+  selector:
+    matchLabels:
+      {{- include "pulsetrace.componentSelector" (dict "context" . "component" "apm-server") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pulsetrace.labels" . | nindent 8 }}
+        {{- include "pulsetrace.componentSelector" (dict "context" . "component" "apm-server") | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/actuator/prometheus"
+        prometheus.io/port: {{ .Values.apmServer.service.port | quote }}
+    spec:
+      serviceAccountName: {{ include "pulsetrace.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: apm-server
+          image: "{{ .Values.apmServer.image.repository }}:{{ .Values.apmServer.image.tag }}"
+          imagePullPolicy: {{ .Values.apmServer.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: SERVER_PORT
+              value: "8080"
+            - name: POSTGRES_HOST
+              value: "{{ include "pulsetrace.fullname" . }}-postgres"
+            - name: POSTGRES_PORT
+              value: {{ .Values.postgres.service.port | quote }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+            - name: POSTGRES_USER
+              value: {{ .Values.postgres.username | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pulsetrace.secretName" . }}
+                  key: POSTGRES_PASSWORD
+            - name: CLICKHOUSE_HOST
+              value: "{{ include "pulsetrace.fullname" . }}-clickhouse"
+            - name: CLICKHOUSE_HTTP_PORT
+              value: "8123"
+            - name: CLICKHOUSE_DB
+              value: {{ .Values.clickhouse.database | quote }}
+            - name: CLICKHOUSE_USER
+              value: {{ .Values.clickhouse.username | quote }}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pulsetrace.secretName" . }}
+                  key: CLICKHOUSE_PASSWORD
+            - name: APM_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pulsetrace.secretName" . }}
+                  key: APM_ADMIN_PASSWORD
+            - name: PULSETRACE_INTERNAL_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pulsetrace.secretName" . }}
+                  key: PULSETRACE_INTERNAL_AUTH_SECRET
+            - name: PULSETRACE_ALERTMANAGER_SINK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pulsetrace.secretName" . }}
+                  key: PULSETRACE_ALERTMANAGER_SINK_SECRET
+            - name: PULSETRACE_METRICS_SCRAPE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pulsetrace.secretName" . }}
+                  key: PULSETRACE_METRICS_SCRAPE_SECRET
+            - name: CONTROL_PLANE_MAX_THREADS
+              value: {{ .Values.apmServer.env.controlPlaneMaxThreads | quote }}
+            - name: INGESTION_CORE_THREADS
+              value: {{ .Values.apmServer.env.ingestionCoreThreads | quote }}
+            - name: INGESTION_MAX_THREADS
+              value: {{ .Values.apmServer.env.ingestionMaxThreads | quote }}
+            - name: INGESTION_QUEUE_CAPACITY
+              value: {{ .Values.apmServer.env.ingestionQueueCapacity | quote }}
+            - name: APM_INTERNAL_AUTH_RPM
+              value: {{ .Values.apmServer.env.internalAuthRpm | quote }}
+            - name: APM_ALERTMANAGER_RPM
+              value: {{ .Values.apmServer.env.alertmanagerRpm | quote }}
+            - name: APM_AGENT_RATE_LIMIT_PER_MIN
+              value: {{ .Values.apmServer.env.agentRpm | quote }}
+            - name: CLICKHOUSE_QUERY_MAX_CONCURRENT
+              value: {{ .Values.apmServer.env.clickhouseQueryMaxConcurrent | quote }}
+            - name: CLICKHOUSE_QUERY_QUEUE_CAPACITY
+              value: {{ .Values.apmServer.env.clickhouseQueryQueueCapacity | quote }}
+            - name: CLICKHOUSE_QUERY_MAX_PER_TENANT
+              value: {{ .Values.apmServer.env.clickhouseQueryMaxPerTenant | quote }}
+            - name: CLICKHOUSE_QUERY_TIMEOUT_SECONDS
+              value: {{ .Values.apmServer.env.clickhouseQueryTimeoutSeconds | quote }}
+            - name: CLICKHOUSE_MAX_EXECUTION_TIME_SECONDS
+              value: {{ .Values.apmServer.env.clickhouseMaxExecutionTimeSeconds | quote }}
+            - name: CLICKHOUSE_TRACE_RETENTION_DAYS
+              value: {{ div .Values.clickhouse.retention.tracesHours 24 | quote }}
+            - name: CLICKHOUSE_METRIC_RETENTION_DAYS
+              value: {{ .Values.clickhouse.retention.metricsDays | quote }}
+            - name: APM_PROFILING_ENABLED
+              value: {{ .Values.profiling.enabled | quote }}
+            - name: PYROSCOPE_BASE_URL
+              value: {{ printf "http://%s-pyroscope:%v" (include "pulsetrace.fullname" .) .Values.profiling.service.port | quote }}
+          startupProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.apmServer.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

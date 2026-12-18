@@ -1,0 +1,13 @@
+{{- if .Values.envoy.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-envoy
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.envoy.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "pulsetrace.componentSelector" (dict "context" . "component" "envoy") | nindent 6 }}
+{{- end }}

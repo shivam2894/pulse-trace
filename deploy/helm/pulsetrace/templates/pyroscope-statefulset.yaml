@@ -1,0 +1,104 @@
+{{- if .Values.profiling.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-pyroscope
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pyroscope
+spec:
+  serviceName: {{ include "pulsetrace.fullname" . }}-pyroscope
+  replicas: {{ .Values.profiling.replicas }}
+  selector:
+    matchLabels:
+      {{- include "pulsetrace.componentSelector" (dict "context" . "component" "pyroscope") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pulsetrace.labels" . | nindent 8 }}
+        {{- include "pulsetrace.componentSelector" (dict "context" . "component" "pyroscope") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pulsetrace.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pyroscope
+          image: "{{ .Values.profiling.image.repository }}:{{ .Values.profiling.image.tag }}"
+          imagePullPolicy: {{ .Values.profiling.image.pullPolicy }}
+          args:
+            - "-config.file=/etc/pyroscope/pyroscope.yaml"
+            - "-config.expand-env=true"
+            - "-auth.multitenancy-enabled=true"
+            - "-compactor.blocks-retention-period={{ .Values.profiling.retention }}"
+          {{- if eq .Values.profiling.storage.backend "s3" }}
+          env:
+            - name: PYROSCOPE_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.profiling.storage.s3.existingSecret | default (include "pulsetrace.secretName" .) }}
+                  key: {{ .Values.profiling.storage.s3.accessKeySecretKey }}
+            - name: PYROSCOPE_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.profiling.storage.s3.existingSecret | default (include "pulsetrace.secretName" .) }}
+                  key: {{ .Values.profiling.storage.s3.secretKeySecretKey }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.profiling.service.port }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.profiling.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/pyroscope
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/pyroscope
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "pulsetrace.fullname" . }}-pyroscope-config
+        - name: tmp
+          emptyDir: {}
+  {{- if not .Values.profiling.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+  {{- else }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.profiling.persistence.size }}
+  {{- end }}
+{{- end }}

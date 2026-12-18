@@ -1,0 +1,34 @@
+[Unit]
+Description=PulseTrace OpenTelemetry eBPF Instrumentation (OBI)
+Documentation=https://opentelemetry.io/docs/zero-code/obi/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pulsetrace-obi
+Group=pulsetrace-obi
+EnvironmentFile=/etc/pulsetrace/obi.env
+ExecStart=/usr/local/bin/obi -config /etc/pulsetrace/obi-config.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+
+# Least-privilege Linux capabilities (requires Linux >= 5.8 with BTF)
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_NET_RAW CAP_CHECKPOINT_RESTORE
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_NET_RAW CAP_CHECKPOINT_RESTORE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/sys/kernel/btf/vmlinux /etc/pulsetrace
+
+# Resource bounds
+MemoryMax=512M
+CPUQuota=50%
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pulsetrace-obi
+
+[Install]
+WantedBy=multi-user.target

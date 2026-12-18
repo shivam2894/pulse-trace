@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-envoy
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: envoy
+spec:
+  type: {{ .Values.envoy.service.type }}
+  ports:
+    - name: otlp-grpc
+      port: {{ .Values.envoy.service.grpcPort }}
+      targetPort: otlp-grpc
+    - name: otlp-http
+      port: {{ .Values.envoy.service.httpPort }}
+      targetPort: otlp-http
+  selector:
+    {{- include "pulsetrace.componentSelector" (dict "context" . "component" "envoy") | nindent 4 }}

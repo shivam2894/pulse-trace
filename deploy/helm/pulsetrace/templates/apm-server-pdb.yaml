@@ -1,0 +1,13 @@
+{{- if .Values.apmServer.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-apm-server
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.apmServer.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "pulsetrace.componentSelector" (dict "context" . "component" "apm-server") | nindent 6 }}
+{{- end }}

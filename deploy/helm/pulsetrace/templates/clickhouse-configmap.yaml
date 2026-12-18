@@ -1,0 +1,52 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-clickhouse-config
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+data:
+  cluster.xml: |
+    <clickhouse>
+        <listen_host>0.0.0.0</listen_host>
+        <prometheus>
+            <endpoint>/metrics</endpoint>
+            <port>9363</port>
+            <metrics>true</metrics>
+            <events>true</events>
+            <asynchronous_metrics>true</asynchronous_metrics>
+        </prometheus>
+        {{- if and .Values.clickhouse.replicated .Values.clickhouseKeeper.enabled }}
+        <macros>
+            <cluster>{{ .Values.clickhouse.clusterName }}</cluster>
+            <shard>01</shard>
+            <replica from_env="CLICKHOUSE_REPLICA"/>
+        </macros>
+        <remote_servers>
+            <{{ .Values.clickhouse.clusterName }}>
+                <shard>
+                    <internal_replication>true</internal_replication>
+                    {{- $fullname := include "pulsetrace.fullname" . }}
+                    {{- $ns := .Release.Namespace }}
+                    {{- $domain := .Values.global.clusterDomain }}
+                    {{- range $i := until (int .Values.clickhouse.replicas) }}
+                    <replica>
+                        <host>{{ $fullname }}-clickhouse-{{ $i }}.{{ $fullname }}-clickhouse-headless.{{ $ns }}.svc.{{ $domain }}</host>
+                        <port>9000</port>
+                    </replica>
+                    {{- end }}
+                </shard>
+            </{{ .Values.clickhouse.clusterName }}>
+        </remote_servers>
+        <zookeeper>
+            {{- $fullname := include "pulsetrace.fullname" . }}
+            {{- $ns := .Release.Namespace }}
+            {{- $domain := .Values.global.clusterDomain }}
+            {{- range $i := until (int .Values.clickhouseKeeper.replicas) }}
+            <node>
+                <host>{{ $fullname }}-clickhouse-keeper-{{ $i }}.{{ $fullname }}-clickhouse-keeper-headless.{{ $ns }}.svc.{{ $domain }}</host>
+                <port>9181</port>
+            </node>
+            {{- end }}
+        </zookeeper>
+        {{- end }}
+    </clickhouse>

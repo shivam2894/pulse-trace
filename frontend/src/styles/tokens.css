@@ -1,0 +1,270 @@
+:root {
+  /* Typography */
+  --pt-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --pt-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Radii & Spacing */
+  --pt-radius-sm: 6px;
+  --pt-radius-md: 10px;
+  --pt-radius-lg: 14px;
+  --pt-radius-xl: 18px;
+
+  /* Motion (Emil Kowalski design-eng curves) */
+  --pt-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --pt-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --pt-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --pt-dur-fast: 140ms;
+  --pt-dur-base: 200ms;
+  --pt-dur-modal: 240ms;
+
+  /* Brand & Semantic Accents */
+  --pt-accent: #6366f1;
+  --pt-accent-hover: #4f46e5;
+  --pt-accent-soft: rgba(99, 102, 241, 0.12);
+  --pt-accent-2: #06b6d4;
+  --pt-success: #10b981;
+  --pt-success-soft: rgba(16, 185, 129, 0.12);
+  --pt-warning: #f59e0b;
+  --pt-warning-soft: rgba(245, 158, 11, 0.14);
+  --pt-danger: #ef4444;
+  --pt-danger-soft: rgba(239, 68, 68, 0.14);
+  --pt-info: #3b82f6;
+  --pt-info-soft: rgba(59, 130, 246, 0.12);
+}
+
+:root[data-theme='dark'] {
+  --pt-bg-canvas: #0b0e14;
+  --pt-bg-sider: #0e121b;
+  --pt-bg-header: rgba(14, 18, 27, 0.86);
+  --pt-bg-surface: #121722;
+  --pt-bg-subtle: #181f2e;
+  --pt-bg-hover: #1e273a;
+  --pt-bg-code: #0f141e;
+  --pt-border: rgba(148, 163, 184, 0.14);
+  --pt-border-strong: rgba(148, 163, 184, 0.26);
+  --pt-text-primary: #f1f5f9;
+  --pt-text-secondary: #94a3b8;
+  --pt-text-muted: #64748b;
+  --pt-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --pt-shadow-md: 0 10px 28px -12px rgba(0, 0, 0, 0.65);
+  --pt-chart-axis: #94a3b8;
+  --pt-chart-grid: rgba(148, 163, 184, 0.1);
+  --pt-selected-row: rgba(99, 102, 241, 0.16);
+  --pt-culprit-bg: rgba(245, 158, 11, 0.12);
+  --pt-culprit-border: rgba(245, 158, 11, 0.45);
+  --pt-app-frame-bg: rgba(16, 185, 129, 0.1);
+}
+
+:root[data-theme='light'] {
+  --pt-bg-canvas: #f5f7fb;
+  --pt-bg-sider: #ffffff;
+  --pt-bg-header: rgba(255, 255, 255, 0.88);
+  --pt-bg-surface: #ffffff;
+  --pt-bg-subtle: #f1f5f9;
+  --pt-bg-hover: #e8edf5;
+  --pt-bg-code: #f8fafc;
+  --pt-border: rgba(15, 23, 42, 0.09);
+  --pt-border-strong: rgba(15, 23, 42, 0.18);
+  --pt-text-primary: #0f172a;
+  --pt-text-secondary: #475569;
+  --pt-text-muted: #64748b;
+  --pt-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --pt-shadow-md: 0 12px 28px -12px rgba(15, 23, 42, 0.12);
+  --pt-chart-axis: #64748b;
+  --pt-chart-grid: rgba(15, 23, 42, 0.07);
+  --pt-selected-row: rgba(99, 102, 241, 0.1);
+  --pt-culprit-bg: #fffbeb;
+  --pt-culprit-border: #f59e0b;
+  --pt-app-frame-bg: #ecfdf5;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+  font-family: var(--pt-font-sans);
+  background-color: var(--pt-bg-canvas);
+  color: var(--pt-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color var(--pt-dur-base) var(--pt-ease-out), color var(--pt-dur-base) var(--pt-ease-out);
+}
+
+code,
+pre,
+.pt-mono {
+  font-family: var(--pt-font-mono);
+}
+
+.pt-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Focus visibility */
+:focus-visible {
+  outline: 2px solid var(--pt-accent);
+  outline-offset: 2px;
+}
+
+/* Tactile button press feedback */
+.ant-btn {
+  transition:
+    transform var(--pt-dur-fast) var(--pt-ease-out),
+    background-color var(--pt-dur-fast) var(--pt-ease-out),
+    border-color var(--pt-dur-fast) var(--pt-ease-out),
+    color var(--pt-dur-fast) var(--pt-ease-out);
+}
+
+.ant-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Tactile feedback for segmented controls and sidebar menu items */
+.ant-segmented-item,
+.ant-menu-item {
+  transition:
+    background-color var(--pt-dur-fast) var(--pt-ease-out),
+    color var(--pt-dur-fast) var(--pt-ease-out),
+    transform 120ms var(--pt-ease-out) !important;
+}
+
+.ant-segmented-item:active,
+.ant-menu-item:active {
+  transform: scale(0.98);
+}
+
+/* Cohesive AntD sider, drawer, modal, and popover motion */
+.ant-layout-sider {
+  transition:
+    width var(--pt-dur-base) var(--pt-ease-in-out),
+    min-width var(--pt-dur-base) var(--pt-ease-in-out),
+    max-width var(--pt-dur-base) var(--pt-ease-in-out),
+    flex var(--pt-dur-base) var(--pt-ease-in-out) !important;
+}
+
+.ant-drawer .ant-drawer-content-wrapper {
+  transition: transform 280ms var(--pt-ease-drawer) !important;
+}
+
+.ant-modal .ant-modal-content {
+  animation-timing-function: var(--pt-ease-out);
+}
+
+.ant-select-dropdown,
+.ant-dropdown,
+.ant-popover {
+  animation-duration: 160ms !important;
+  animation-timing-function: var(--pt-ease-out) !important;
+}
+
+/* Enterprise surface cards & tables */
+.ant-card {
+  background: var(--pt-bg-surface);
+  border-color: var(--pt-border);
+  border-radius: var(--pt-radius-lg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), var(--pt-shadow-sm);
+}
+
+.ant-card .ant-card-head-title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--pt-text-primary);
+}
+
+.ant-empty .ant-empty-description {
+  color: var(--pt-text-secondary);
+  font-size: 13px;
+}
+
+.ant-table-wrapper .ant-table {
+  font-variant-numeric: tabular-nums;
+}
+
+.ant-table-wrapper .ant-table-thead > tr > th {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pt-text-secondary);
+  background: var(--pt-bg-subtle);
+  border-bottom-color: var(--pt-border);
+}
+
+.ant-table-wrapper .ant-table-tbody > tr > td {
+  border-bottom-color: var(--pt-border);
+  padding-top: 10px;
+  padding-bottom: 10px;
+  vertical-align: middle;
+}
+
+.ant-descriptions-item-content,
+.ant-statistic-content {
+  font-variant-numeric: tabular-nums;
+}
+
+/* PulseTrace ReactBits SpotlightCard KPI overrides */
+.pt-metric-card.spotlight-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 16px 18px;
+  border-radius: var(--pt-radius-lg);
+  background-color: var(--pt-bg-surface);
+  border: 1px solid var(--pt-border);
+  box-shadow: var(--pt-shadow-sm);
+  transition: border-color var(--pt-dur-base) var(--pt-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pt-metric-card.spotlight-card:hover {
+    border-color: var(--pt-border-strong);
+  }
+}
+
+.pt-login-card.spotlight-card {
+  padding: 32px;
+  border-radius: var(--pt-radius-xl);
+  background-color: var(--pt-bg-surface);
+  border: 1px solid var(--pt-border-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--pt-shadow-md);
+}
+
+/* uPlot theme adaptation */
+.uplot .u-legend {
+  font-family: var(--pt-font-sans);
+  font-size: 12px;
+  color: var(--pt-text-secondary);
+}
+
+/* Scrollbar polish */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--pt-border-strong);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 120ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 120ms !important;
+    transition-property: opacity, color, background-color, border-color !important;
+  }
+
+  .ant-btn:active:not(:disabled),
+  .ant-segmented-item:active,
+  .ant-menu-item:active {
+    transform: none !important;
+  }
+}

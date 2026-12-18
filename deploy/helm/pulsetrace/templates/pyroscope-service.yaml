@@ -1,0 +1,18 @@
+{{- if .Values.profiling.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-pyroscope
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pyroscope
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ .Values.profiling.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "pulsetrace.componentSelector" (dict "context" . "component" "pyroscope") | nindent 4 }}
+{{- end }}

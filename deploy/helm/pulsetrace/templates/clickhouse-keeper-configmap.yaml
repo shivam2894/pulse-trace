@@ -1,0 +1,41 @@
+{{- if .Values.clickhouseKeeper.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-clickhouse-keeper-config
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+data:
+  keeper_config.xml: |
+    <clickhouse>
+        <logger>
+            <level>information</level>
+            <console>true</console>
+        </logger>
+        <listen_host>0.0.0.0</listen_host>
+        <keeper_server>
+            <tcp_port>9181</tcp_port>
+            <server_id from_env="KEEPER_SERVER_ID"/>
+            <log_storage_path>/var/lib/clickhouse-keeper/coordination/log</log_storage_path>
+            <snapshot_storage_path>/var/lib/clickhouse-keeper/coordination/snapshots</snapshot_storage_path>
+            <coordination_settings>
+                <operation_timeout_ms>10000</operation_timeout_ms>
+                <session_timeout_ms>30000</session_timeout_ms>
+                <raft_logs_level>warning</raft_logs_level>
+                <snapshot_distance>10000</snapshot_distance>
+            </coordination_settings>
+            <raft_configuration>
+                {{- $fullname := include "pulsetrace.fullname" . }}
+                {{- $ns := .Release.Namespace }}
+                {{- $domain := .Values.global.clusterDomain }}
+                {{- range $i := until (int .Values.clickhouseKeeper.replicas) }}
+                <server>
+                    <id>{{ add $i 1 }}</id>
+                    <hostname>{{ $fullname }}-clickhouse-keeper-{{ $i }}.{{ $fullname }}-clickhouse-keeper-headless.{{ $ns }}.svc.{{ $domain }}</hostname>
+                    <port>9234</port>
+                </server>
+                {{- end }}
+            </raft_configuration>
+        </keeper_server>
+    </clickhouse>
+{{- end }}

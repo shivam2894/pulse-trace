@@ -6,6 +6,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-apm_control}
       POSTGRES_USER: ${POSTGRES_USER:-apm_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-apm_local_dev_password}
+      PULSETRACE_DBM_API_KEY: ${PULSETRACE_DBM_API_KEY:-}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -15,6 +16,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    shm_size: 128m
+    mem_limit: 512m
 
   clickhouse:
     image: clickhouse/clickhouse-server:25.12.5
@@ -34,7 +37,323 @@ services:
       interval: 5s
       timeout: 5s
       retries: 15
+    mem_limit: 2g
+
+  otel-collector-tail-1:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    container_name: apm-otel-collector-tail-1
+    user: "10001:10001"
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-apm_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-apm_ch_user}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-apm_ch_local_dev_password}
+    volumes:
+      - ./otel-collector/otel-collector-tail.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - apm_otel_tail1_queue_data:/var/lib/otelcol/file_storage
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    mem_limit: 512m
+
+  otel-collector-tail-2:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    container_name: apm-otel-collector-tail-2
+    user: "10001:10001"
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-apm_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-apm_ch_user}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-apm_ch_local_dev_password}
+    volumes:
+      - ./otel-collector/otel-collector-tail.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - apm_otel_tail2_queue_data:/var/lib/otelcol/file_storage
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    mem_limit: 512m
+
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    container_name: apm-docker-socket-proxy
+    environment:
+      CONTAINERS: 1
+      INFO: 1
+      PING: 1
+      VERSION: 1
+      POST: 0
+      AUTH: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      EXEC: 0
+      IMAGES: 0
+      NETWORKS: 0
+      NODES: 0
+      PLUGINS: 0
+      SECRETS: 0
+      SERVICES: 0
+      SESSION: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+      VOLUMES: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    tmpfs:
+      - /run
+      - /tmp
+      - /var/lib/haproxy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    container_name: apm-otel-collector
+    user: "10001:10001"
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-apm_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-apm_ch_user}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-apm_ch_local_dev_password}
+    volumes:
+      - ./otel-collector/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - apm_otel_queue_data:/var/lib/otelcol/file_storage
+      - ./logs:/var/log/pulsetrace:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      docker-socket-proxy:
+        condition: service_started
+      otel-collector-tail-1:
+        condition: service_started
+      otel-collector-tail-2:
+        condition: service_started
+    mem_limit: 512m
+
+  envoy:
+    image: envoyproxy/envoy:v1.31-latest
+    container_name: apm-envoy
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test -n "$$PULSETRACE_INTERNAL_AUTH_SECRET" || { echo "PULSETRACE_INTERNAL_AUTH_SECRET is required" >&2; exit 1; }
+        escaped=$$(printf '%s' "$$PULSETRACE_INTERNAL_AUTH_SECRET" | sed 's/[&|\\]/\\&/g')
+        sed "s|__PULSETRACE_INTERNAL_AUTH_SECRET__|$${escaped}|g" /etc/envoy/envoy.yaml > /tmp/envoy.yaml
+        exec /docker-entrypoint.sh envoy -c /tmp/envoy.yaml
+    environment:
+      PULSETRACE_INTERNAL_AUTH_SECRET: ${PULSETRACE_INTERNAL_AUTH_SECRET:?PULSETRACE_INTERNAL_AUTH_SECRET must be set}
+    ports:
+      - "127.0.0.1:${OTLP_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${OTLP_HTTP_PORT:-4318}:4318"
+      - "127.0.0.1:${ENVOY_ADMIN_PORT:-9901}:9901"
+    volumes:
+      - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - otel-collector
+    networks:
+      - default
+      - synthetic_egress
+    mem_limit: 256m
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    container_name: apm-alertmanager
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test -n "$$PULSETRACE_ALERTMANAGER_SINK_SECRET" || { echo "PULSETRACE_ALERTMANAGER_SINK_SECRET is required" >&2; exit 1; }
+        umask 077
+        printf '%s' "$$PULSETRACE_ALERTMANAGER_SINK_SECRET" > /tmp/alertmanager-sink-secret
+        exec /bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager
+    environment:
+      PULSETRACE_ALERTMANAGER_SINK_SECRET: ${PULSETRACE_ALERTMANAGER_SINK_SECRET:?PULSETRACE_ALERTMANAGER_SINK_SECRET must be set}
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - apm_alertmanager_data:/alertmanager
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 128m
+
+  otel-collector-dbm:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    container_name: apm-otel-collector-dbm
+    user: "10001:10001"
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-apm_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-apm_ch_user}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-apm_ch_local_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-apm_control}
+      POSTGRES_USER: ${POSTGRES_USER:-apm_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-apm_local_dev_password}
+      PULSETRACE_DBM_API_KEY: ${PULSETRACE_DBM_API_KEY:-}
+    volumes:
+      - ./otel-collector/otel-collector-dbm.yaml:/etc/otelcol-contrib/config.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
+
+  synthetic-runner:
+    build:
+      context: ../synthetic-runner
+    container_name: apm-synthetic-runner
+    environment:
+      RUNNER_PORT: 8090
+      RUNNER_TOKEN: ${SYNTHETIC_RUNNER_TOKEN:-pulsetrace-dev-runner-token}
+      MAX_CONCURRENCY: 2
+      SYNTHETIC_DEV_ALLOWLIST: ${SYNTHETIC_DEV_ALLOWLIST:-host.docker.internal:5173}
+      SYNTHETIC_OTLP_ENDPOINT: http://envoy:4318/v1/traces
+      SYNTHETIC_OTLP_API_KEY: ${SYNTHETIC_OTLP_API_KEY:-}
+    ports:
+      - "127.0.0.1:${SYNTHETIC_RUNNER_PORT:-8090}:8090"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - synthetic_egress
+    mem_limit: 512m
+
+  pyroscope:
+    image: grafana/pyroscope:2.1.2
+    container_name: apm-pyroscope
+    profiles: ["profiling"]
+    command:
+      - "-config.file=/etc/pyroscope/pyroscope.yaml"
+      - "-auth.multitenancy-enabled=true"
+      - "-compactor.blocks-retention-period=168h"
+    volumes:
+      - ./pyroscope/pyroscope.yaml:/etc/pyroscope/pyroscope.yaml:ro
+      - apm_pyroscope_data:/var/lib/pyroscope
+    ports:
+      - "127.0.0.1:4040:4040"
+    mem_limit: 1g
+    restart: unless-stopped
+
+  obi:
+    image: otel/ebpf-instrument:v1.0.0
+    container_name: apm-obi
+    profiles: ["ebpf"]
+    pid: host
+    privileged: false
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - BPF
+      - PERFMON
+      - SYS_PTRACE
+      - DAC_READ_SEARCH
+      - NET_RAW
+      - CHECKPOINT_RESTORE
+    command:
+      - "-config"
+      - "/etc/obi/config.yaml"
+    volumes:
+      - ./obi/obi-config.yaml:/etc/obi/config.yaml:ro
+      - /sys/kernel/btf/vmlinux:/sys/kernel/btf/vmlinux:ro
+    tmpfs:
+      - /tmp
+    environment:
+      OTEL_EXPORTER_OTLP_HEADERS: "x-apm-api-key=${PULSETRACE_OBI_API_KEY:-}"
+      OTEL_EBPF_EXCLUDE_OTEL_INSTRUMENTED_SERVICES: "true"
+      OTEL_RESOURCE_ATTRIBUTES: "deployment.environment.name=default"
+    depends_on:
+      - envoy
+    mem_limit: 512m
+    restart: unless-stopped
+
+  opamp-server:
+    build:
+      context: ../pulsetrace-opamp-server
+    container_name: apm-opamp-server
+    profiles: ["opamp"]
+    environment:
+      OPAMP_LISTEN_ADDR: 0.0.0.0:4320
+      OPAMP_HEALTH_ADDR: 0.0.0.0:4321
+      CONTROL_PLANE_URL: ${OPAMP_CONTROL_PLANE_URL:-http://host.docker.internal:8080}
+      PULSETRACE_INTERNAL_AUTH_SECRET: ${PULSETRACE_INTERNAL_AUTH_SECRET:-pulsetrace-dev-internal-secret}
+      OPAMP_MAX_CONNECTIONS: ${OPAMP_MAX_CONNECTIONS:-2000}
+      OPAMP_AUTH_RPM_PER_IP: ${OPAMP_AUTH_RPM_PER_IP:-120}
+    ports:
+      - "127.0.0.1:${OPAMP_PORT:-4320}:4320"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:4321/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 128m
+    restart: unless-stopped
+
+networks:
+  default:
+  synthetic_egress:
+    driver: bridge
 
 volumes:
   apm_pg_data:
   apm_ch_data:
+  apm_otel_queue_data:
+  apm_otel_tail1_queue_data:
+  apm_otel_tail2_queue_data:
+  apm_alertmanager_data:
+  apm_pyroscope_data:

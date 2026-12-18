@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-otel-collector-tail-headless
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: otel-collector-tail
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  ports:
+    - name: otlp-grpc
+      port: 14317
+      targetPort: otlp-grpc
+    - name: metrics
+      port: 8888
+      targetPort: metrics
+  selector:
+    {{- include "pulsetrace.componentSelector" (dict "context" . "component" "otel-collector-tail") | nindent 4 }}

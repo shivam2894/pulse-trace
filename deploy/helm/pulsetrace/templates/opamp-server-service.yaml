@@ -1,0 +1,20 @@
+{{- if .Values.opamp.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-opamp-server
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: opamp-server
+spec:
+  type: {{ .Values.opamp.service.type }}
+  selector:
+    {{- include "pulsetrace.componentSelector" (dict "context" . "component" "opamp-server") | nindent 4 }}
+  ports:
+    - name: opamp
+      port: {{ .Values.opamp.service.port }}
+      targetPort: opamp
+    - name: health
+      port: {{ .Values.opamp.service.healthPort }}
+      targetPort: health
+{{- end }}

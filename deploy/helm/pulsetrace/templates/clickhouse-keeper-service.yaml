@@ -1,0 +1,21 @@
+{{- if .Values.clickhouseKeeper.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-clickhouse-keeper-headless
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: clickhouse-keeper
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: client
+      port: 9181
+      targetPort: client
+    - name: raft
+      port: 9234
+      targetPort: raft
+  selector:
+    {{- include "pulsetrace.componentSelector" (dict "context" . "component" "clickhouse-keeper") | nindent 4 }}
+{{- end }}

@@ -24,3 +24,6 @@ Thumbs.db
 
 # Downloaded third-party research repos & binary agents (reproducible via research/README.md)
 research/apm-platform-research/downloads/
+
+# Local backups (never commit database dumps or telemetry archives)
+backups/

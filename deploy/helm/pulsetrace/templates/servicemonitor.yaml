@@ -1,0 +1,21 @@
+{{- if .Values.monitoring.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-apm-server
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "pulsetrace.componentSelector" (dict "context" . "component" "apm-server") | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: {{ .Values.monitoring.serviceMonitor.interval }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ include "pulsetrace.secretName" . }}
+          key: PULSETRACE_METRICS_SCRAPE_SECRET
+{{- end }}

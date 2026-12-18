@@ -1,0 +1,112 @@
+name: Phase 13D — Native Linux OBI Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: 'Number of benchmark iterations per phase (3-10)'
+        required: false
+        default: '3'
+        type: string
+      request_count:
+        description: 'HTTP requests per iteration (100-20000)'
+        required: false
+        default: '3000'
+        type: string
+      concurrency:
+        description: 'Concurrent workers per iteration (1-50)'
+        required: false
+        default: '10'
+        type: string
+      obi_profile:
+        description: 'OBI configuration profile'
+        required: false
+        default: 'standard-excl-proxies'
+        type: choice
+        options:
+          - standard-excl-proxies
+          - host-network
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase-13d-obi-linux-benchmark
+  cancel-in-progress: false
+
+jobs:
+  native-linux-obi-benchmark:
+    name: Native Linux OBI Benchmark (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Ensure bpftool is available on runner
+        run: |
+          if ! command -v bpftool >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -qq bpftool || true
+          fi
+
+      - name: Validate workflow inputs
+        env:
+          INPUT_ITERATIONS: ${{ inputs.iterations }}
+          INPUT_REQUEST_COUNT: ${{ inputs.request_count }}
+          INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+          INPUT_OBI_PROFILE: ${{ inputs.obi_profile }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${INPUT_ITERATIONS}" =~ ^[0-9]+$ ]] || (( INPUT_ITERATIONS < 3 || INPUT_ITERATIONS > 10 )); then
+            echo "Invalid iterations: must be integer 3..10" >&2
+            exit 1
+          fi
+          if ! [[ "${INPUT_REQUEST_COUNT}" =~ ^[0-9]+$ ]] || (( INPUT_REQUEST_COUNT < 100 || INPUT_REQUEST_COUNT > 20000 )); then
+            echo "Invalid request_count: must be integer 100..20000" >&2
+            exit 1
+          fi
+          if ! [[ "${INPUT_CONCURRENCY}" =~ ^[0-9]+$ ]] || (( INPUT_CONCURRENCY < 1 || INPUT_CONCURRENCY > 50 )); then
+            echo "Invalid concurrency: must be integer 1..50" >&2
+            exit 1
+          fi
+          case "${INPUT_OBI_PROFILE}" in
+            standard-excl-proxies|host-network) ;;
+            *)
+              echo "Invalid obi_profile" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Execute Native Linux OBI Benchmark
+        env:
+          BENCH_ITERATIONS: ${{ inputs.iterations }}
+          BENCH_REQUEST_COUNT: ${{ inputs.request_count }}
+          BENCH_CONCURRENCY: ${{ inputs.concurrency }}
+          BENCH_OBI_PROFILE: ${{ inputs.obi_profile }}
+          BENCH_OUT_DIR: ${{ runner.temp }}/phase-13d-obi-benchmark
+        run: |
+          chmod +x performance/obi/run-linux-benchmark.sh
+          ./performance/obi/run-linux-benchmark.sh
+
+      - name: Publish Step Summary
+        if: always()
+        env:
+          BENCH_OUT_DIR: ${{ runner.temp }}/phase-13d-obi-benchmark
+        run: |
+          if [ -f "${BENCH_OUT_DIR}/summary.md" ]; then
+            cat "${BENCH_OUT_DIR}/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f "${BENCH_OUT_DIR}/assessment.json" ]; then
+            cat "${BENCH_OUT_DIR}/assessment.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Benchmark Artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: phase-13d-obi-linux-benchmark
+          path: ${{ runner.temp }}/phase-13d-obi-benchmark/
+          retention-days: 30

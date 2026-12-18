@@ -1,17 +1,112 @@
 openapi: 3.0.3
 info:
-  title: Enterprise APM Control Plane API
-  version: 1.0.0
+  title: PulseTrace APM Control Plane API
+  version: 1.1.0
   description: |
-    Phase 0 Control Plane API contract for application registration, environment mapping,
-    API key issuance, agent heartbeats, and central agent configuration.
+    Phase 1 Control Plane API contract for administrator authentication, application &
+    environment management, API key lifecycle, agent instance registry, and central
+    ETag-versioned agent configuration.
 servers:
   - url: http://localhost:8080/api/v1
     description: Local development control plane
 tags:
+  - name: Auth
   - name: Applications
+  - name: Environments
+  - name: ApiKeys
   - name: Agents
 paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate administrator session
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminSessionResponse'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Terminate administrator session
+      operationId: logout
+      responses:
+        '204':
+          description: Logged out
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated administrator session
+      operationId: currentAdmin
+      responses:
+        '200':
+          description: Active session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminSessionResponse'
+        '401':
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
+  /environments:
+    get:
+      tags: [Environments]
+      summary: List environments
+      operationId: listEnvironments
+      responses:
+        '200':
+          description: Environment list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EnvironmentResponse'
+    post:
+      tags: [Environments]
+      summary: Create a new environment
+      operationId: createEnvironment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEnvironmentRequest'
+      responses:
+        '201':
+          description: Environment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentResponse'
+        '409':
+          description: Duplicate environment name
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+
   /applications:
     post:
       tags: [Applications]
@@ -52,9 +147,14 @@ paths:
           schema:
             type: string
             pattern: '^[a-z0-9-]+$'
+        - name: includeArchived
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
-          description: Paginated application list
+          description: Application list
           content:
             application/json:
               schema:
@@ -62,9 +162,119 @@ paths:
                 items:
                   $ref: '#/components/schemas/ApplicationResponse'
 
-  /applications/{applicationId}/api-keys:
+  /applications/{applicationId}:
+    get:
+      tags: [Applications]
+      summary: Get application details
+      operationId: getApplication
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Application details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+    patch:
+      tags: [Applications]
+      summary: Update application metadata
+      operationId: updateApplication
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateApplicationRequest'
+      responses:
+        '200':
+          description: Application updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+    delete:
+      tags: [Applications]
+      summary: Archive an application
+      operationId: archiveApplication
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Application archived
+
+  /applications/{applicationId}/environments:
     post:
       tags: [Applications]
+      summary: Associate an application with an environment
+      operationId: associateEnvironment
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssociateEnvironmentRequest'
+      responses:
+        '200':
+          description: Updated application with associated environments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+
+  /applications/{applicationId}/api-keys:
+    get:
+      tags: [ApiKeys]
+      summary: List masked API keys for an application
+      operationId: listApiKeys
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Masked API key list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApiKeySummaryResponse'
+    post:
+      tags: [ApiKeys]
       summary: Issue an ingestion API key for an application
       operationId: createApiKey
       parameters:
@@ -87,12 +297,102 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreateApiKeyResponse'
-        '404':
-          description: Application not found
+
+  /api-keys/{keyId}/revoke:
+    post:
+      tags: [ApiKeys]
+      summary: Revoke an API key
+      operationId: revokeApiKey
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Key revoked
+
+  /applications/{applicationId}/agents:
+    get:
+      tags: [Agents]
+      summary: List registered agent instances and availability status
+      operationId: listAgents
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: environment
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Agent instances
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiErrorResponse'
+                type: array
+                items:
+                  $ref: '#/components/schemas/AgentInstanceResponse'
+
+  /applications/{applicationId}/environments/{environment}/config:
+    get:
+      tags: [Agents]
+      summary: View central agent configuration (Admin UI)
+      operationId: getAdminAgentConfig
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentConfigResponse'
+    put:
+      tags: [Agents]
+      summary: Update central agent configuration and rotate ETag
+      operationId: updateAgentConfig
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAgentConfigRequest'
+      responses:
+        '200':
+          description: Updated configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentConfigResponse'
 
   /agents/heartbeat:
     post:
@@ -112,6 +412,18 @@ paths:
           description: Heartbeat recorded
         '401':
           description: Invalid or revoked API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: Key scope mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '429':
+          description: Rate limit exceeded
           content:
             application/json:
               schema:
@@ -163,6 +475,48 @@ components:
       in: header
       name: X-APM-API-Key
   schemas:
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+    AdminSessionResponse:
+      type: object
+      required: [username, authenticated]
+      properties:
+        username:
+          type: string
+        authenticated:
+          type: boolean
+    EnvironmentResponse:
+      type: object
+      required: [id, name, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    CreateEnvironmentRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z0-9-]{2,64}$'
+    AssociateEnvironmentRequest:
+      type: object
+      required: [environmentName]
+      properties:
+        environmentName:
+          type: string
+          pattern: '^[a-z0-9-]{2,64}$'
     RegisterApplicationRequest:
       type: object
       required: [name, serviceName, language]
@@ -184,9 +538,19 @@ components:
         description:
           type: string
           maxLength: 500
+    UpdateApplicationRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
     ApplicationResponse:
       type: object
-      required: [id, tenantId, name, serviceName, language, createdAt]
+      required: [id, tenantId, name, serviceName, language, status, environments, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -202,7 +566,17 @@ components:
           type: string
         description:
           type: string
+        status:
+          type: string
+          enum: [ACTIVE, ARCHIVED]
+        environments:
+          type: array
+          items:
+            type: string
         createdAt:
+          type: string
+          format: date-time
+        updatedAt:
           type: string
           format: date-time
     CreateApiKeyRequest:
@@ -213,9 +587,14 @@ components:
           type: string
           minLength: 2
           maxLength: 80
+        environmentName:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
     CreateApiKeyResponse:
       type: object
-      required: [id, keyPrefix, rawKey, createdAt]
+      required: [id, keyPrefix, rawKey, status, createdAt]
       properties:
         id:
           type: string
@@ -224,7 +603,42 @@ components:
           type: string
         rawKey:
           type: string
+        environmentName:
+          type: string
+        status:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
         createdAt:
+          type: string
+          format: date-time
+    ApiKeySummaryResponse:
+      type: object
+      required: [id, label, keyPrefix, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        keyPrefix:
+          type: string
+        environmentName:
+          type: string
+        status:
+          type: string
+          enum: [ACTIVE, REVOKED]
+        createdAt:
+          type: string
+          format: date-time
+        lastUsedAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+        expiresAt:
           type: string
           format: date-time
     AgentHeartbeatRequest:
@@ -245,12 +659,36 @@ components:
           type: string
         runtimeVersion:
           type: string
-    AgentConfigResponse:
+    AgentInstanceResponse:
       type: object
-      required: [versionEtag, samplingRate, slowRequestThresholdMs, captureSqlParameters]
+      required: [id, instanceId, environmentName, hostName, agentVersion, runtimeVersion, status, lastHeartbeatAt, registeredAt]
       properties:
-        versionEtag:
+        id:
           type: string
+          format: uuid
+        instanceId:
+          type: string
+        environmentName:
+          type: string
+        hostName:
+          type: string
+        agentVersion:
+          type: string
+        runtimeVersion:
+          type: string
+        status:
+          type: string
+          enum: [ONLINE, STALE, OFFLINE]
+        lastHeartbeatAt:
+          type: string
+          format: date-time
+        registeredAt:
+          type: string
+          format: date-time
+    UpdateAgentConfigRequest:
+      type: object
+      required: [samplingRate, slowRequestThresholdMs, captureSqlParameters]
+      properties:
         samplingRate:
           type: number
           minimum: 0.0
@@ -260,7 +698,22 @@ components:
           minimum: 1
         captureSqlParameters:
           type: boolean
-          default: false
+        urlNormalizationRules:
+          type: array
+          items:
+            type: string
+    AgentConfigResponse:
+      type: object
+      required: [versionEtag, samplingRate, slowRequestThresholdMs, captureSqlParameters, urlNormalizationRules]
+      properties:
+        versionEtag:
+          type: string
+        samplingRate:
+          type: number
+        slowRequestThresholdMs:
+          type: integer
+        captureSqlParameters:
+          type: boolean
         urlNormalizationRules:
           type: array
           items:

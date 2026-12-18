@@ -1,0 +1,398 @@
+# Default values for PulseTrace APM.
+# Use values-dev.yaml for single-node development (NOT HA)
+# or values-prod.yaml for production-oriented HA deployments.
+
+global:
+  nameOverride: ""
+  fullnameOverride: ""
+  imagePullSecrets: []
+  storageClass: ""
+  clusterDomain: "cluster.local"
+  tls:
+    enabled: false
+    secretName: "pulsetrace-tls"
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+secrets:
+  # Set existingSecret to use an externally provisioned Kubernetes Secret
+  # (e.g., via External Secrets Operator, SealedSecrets, or Vault Agent).
+  existingSecret: ""
+  externalSecret:
+    enabled: false
+    refreshInterval: "1h"
+    secretStoreRef:
+      name: "pulsetrace-secret-store"
+      kind: "ClusterSecretStore"
+    remoteRefKey: "pulsetrace/prod/app-secrets"
+  create: true
+  # Provide real values via --set or external secret management in production.
+  values:
+    postgresPassword: "CHANGE_ME_POSTGRES_PASSWORD"
+    clickhousePassword: "CHANGE_ME_CLICKHOUSE_PASSWORD"
+    adminPassword: "CHANGE_ME_ADMIN_PASSWORD"
+    internalAuthSecret: "CHANGE_ME_INTERNAL_AUTH_SECRET"
+    alertmanagerSinkSecret: "CHANGE_ME_ALERTMANAGER_SINK_SECRET"
+    metricsScrapeSecret: "CHANGE_ME_METRICS_SCRAPE_SECRET"
+    oidcClientSecret: ""
+    backupAccessKey: ""
+    backupSecretKey: ""
+
+apmServer:
+  replicas: 1
+  image:
+    repository: pulsetrace/apm-server
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8080
+  pdb:
+    enabled: false
+    minAvailable: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  env:
+    controlPlaneMaxThreads: 64
+    ingestionCoreThreads: 4
+    ingestionMaxThreads: 16
+    ingestionQueueCapacity: 1024
+    internalAuthRpm: 6000
+    alertmanagerRpm: 300
+    agentRpm: 120
+    clickhouseQueryMaxConcurrent: 16
+    clickhouseQueryQueueCapacity: 64
+    clickhouseQueryMaxPerTenant: 6
+    clickhouseQueryTimeoutSeconds: 10
+    clickhouseMaxExecutionTimeSeconds: 10
+  ingress:
+    enabled: false
+    className: "nginx"
+    annotations: {}
+    hosts:
+      - host: pulsetrace.local
+        paths:
+          - path: /
+            pathType: Prefix
+    tls: []
+
+envoy:
+  replicas: 1
+  image:
+    repository: envoyproxy/envoy
+    tag: "v1.31-latest"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    grpcPort: 4317
+    httpPort: 4318
+    adminPort: 9901
+  pdb:
+    enabled: false
+    minAvailable: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  extAuthzTimeout: "2s"
+
+otelCollector:
+  replicas: 1
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: "0.167.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+otelCollectorTail:
+  replicas: 1
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: "0.167.0"
+    pullPolicy: IfNotPresent
+  pdb:
+    enabled: false
+    minAvailable: 1
+  persistence:
+    enabled: true
+    size: 2Gi
+  tailSampling:
+    decisionWait: "5s"
+    numTraces: 10000
+    expectedNewTracesPerSec: 500
+    probabilisticPercentage: 25
+    latencyThresholdMs: 500
+  resources:
+    requests:
+      cpu: 250m
+      memory: 384Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+otelCollectorDbm:
+  enabled: true
+  replicas: 1
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: "0.167.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+syntheticRunner:
+  replicas: 1
+  image:
+    repository: pulsetrace/synthetic-runner
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  service:
+    port: 8090
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  networkPolicy:
+    enabled: true
+    # Set to true only if cluster DNS runs on non-standard namespace/labels
+    dnsNamespaceLabels:
+      kubernetes.io/metadata.name: kube-system
+    dnsPodLabels:
+      k8s-app: kube-dns
+
+opamp:
+  enabled: false
+  replicas: 1
+  image:
+    repository: pulsetrace/opamp-server
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 4320
+    healthPort: 4321
+  maxConnections: 2000
+  authRpmPerIp: 120
+  syncIntervalSeconds: 5
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+    blockedCidrs:
+      - 169.254.169.254/32
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 100.64.0.0/10
+      - 127.0.0.0/8
+      - 169.254.0.0/16
+      - "::1/128"
+      - "fe80::/10"
+      - "fc00::/7"
+
+alertmanager:
+  replicas: 1
+  image:
+    repository: prom/alertmanager
+    tag: "v0.28.1"
+    pullPolicy: IfNotPresent
+  service:
+    port: 9093
+  persistence:
+    enabled: true
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
+postgres:
+  image:
+    repository: postgres
+    tag: "16-alpine"
+    pullPolicy: IfNotPresent
+  database: apm_control
+  username: apm_user
+  service:
+    port: 5432
+  persistence:
+    enabled: true
+    size: 10Gi
+  walArchiving:
+    enabled: false
+    archiveCommand: "test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f"
+    archiveTimeoutSeconds: 60
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+clickhouseKeeper:
+  enabled: false
+  replicas: 3
+  image:
+    repository: clickhouse/clickhouse-keeper
+    tag: "25.12.5"
+    pullPolicy: IfNotPresent
+  persistence:
+    enabled: true
+    size: 10Gi
+  resources:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+
+clickhouse:
+  replicas: 1
+  clusterName: "pulsetrace_cluster"
+  replicated: false
+  image:
+    repository: clickhouse/clickhouse-server
+    tag: "25.12.5"
+    pullPolicy: IfNotPresent
+  database: apm_telemetry
+  username: apm_ch_user
+  retention:
+    tracesHours: 168
+    metricsDays: 30
+  persistence:
+    enabled: true
+    size: 20Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  ddlInit:
+    enabled: true
+
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: "15s"
+
+profiling:
+  enabled: false
+  replicas: 1
+  image:
+    repository: grafana/pyroscope
+    tag: "2.1.2"
+    pullPolicy: IfNotPresent
+  service:
+    port: 4040
+  retention: "168h"
+  storage:
+    backend: "filesystem"
+    s3:
+      endpoint: ""
+      bucketName: "pulsetrace-pyroscope"
+      region: "us-east-1"
+      insecure: false
+      existingSecret: ""
+      accessKeySecretKey: "BACKUP_ACCESS_KEY"
+      secretKeySecretKey: "BACKUP_SECRET_KEY"
+  persistence:
+    enabled: true
+    size: 10Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+ebpf:
+  enabled: false
+  image:
+    repository: otel/ebpf-instrument
+    tag: "v1.0.0"
+    pullPolicy: IfNotPresent
+  existingSecret: ""
+  secretKey: "OBI_API_KEY"
+  environmentName: "default"
+  excludeOtelInstrumentedServices: true
+  instrumentPorts: "1-65535"
+  excludeNamespaces:
+    - kube-system
+    - kube-public
+    - kube-node-lease
+  privacy:
+    trackRequestHeaders: false
+  nodeSelector:
+    kubernetes.io/os: linux
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  networkPolicy:
+    enabled: true
+    k8sApiPort: 6443
+    dnsNamespaceLabels:
+      kubernetes.io/metadata.name: kube-system
+    dnsPodLabels:
+      k8s-app: kube-dns
+
+opamp:
+  enabled: false
+  replicas: 1
+  image:
+    repository: pulsetrace/opamp-server
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 4320
+    healthPort: 4321
+  maxConnections: 2000
+  authRpmPerIp: 120
+  syncIntervalSeconds: 5
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi

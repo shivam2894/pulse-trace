@@ -1,0 +1,46 @@
+{{- if and .Values.ebpf.enabled .Values.ebpf.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-obi-isolation
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: obi-ebpf
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pulsetrace.componentSelector" (dict "context" . "component" "obi-ebpf") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    # 1. Cluster DNS resolution
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.ebpf.networkPolicy.dnsNamespaceLabels | nindent 14 }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.ebpf.networkPolicy.dnsPodLabels | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. OTLP export to Envoy edge proxy only (blocks direct ClickHouse, PostgreSQL, Pyroscope, apm-server)
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "pulsetrace.componentSelector" (dict "context" . "component" "envoy") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.envoy.service.grpcPort }}
+        - protocol: TCP
+          port: {{ .Values.envoy.service.httpPort }}
+    # 3. Kubernetes API server for workload metadata enrichment
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.ebpf.networkPolicy.k8sApiPort }}
+        - protocol: TCP
+          port: 443
+{{- end }}

@@ -1,0 +1,16 @@
+server:
+  endpoint: ws://127.0.0.1:4320/v1/opamp
+  headers:
+    X-APM-API-Key: ${PULSETRACE_OPAMP_API_KEY}
+
+capabilities:
+  accepts_remote_config: true
+  reports_effective_config: true
+  reports_own_metrics: false
+  reports_health: true
+
+storage:
+  directory: /tmp/opamp-supervisor
+
+agent:
+  executable: /otelcol-contrib

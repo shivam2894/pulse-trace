@@ -1,0 +1,35 @@
+{{- if .Values.ebpf.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-obi-config
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: obi-ebpf
+data:
+  config.yaml: |
+    discovery:
+      exclude_otel_instrumented_services: {{ .Values.ebpf.excludeOtelInstrumentedServices }}
+      exclude_instrument:
+        {{- range .Values.ebpf.excludeNamespaces }}
+        - k8s_namespace: {{ . | quote }}
+        {{- end }}
+        - exe_path: "{*/otelcol,*/otelcol-contrib,*/envoy,*/pyroscope,*/dockerd,*/docker-proxy,*/containerd}"
+      instrument:
+        - open_ports: {{ .Values.ebpf.instrumentPorts | quote }}
+
+    attributes:
+      kubernetes:
+        enable: true
+
+    ebpf:
+      track_request_headers: {{ .Values.ebpf.privacy.trackRequestHeaders }}
+
+    otel_traces_export:
+      endpoint: http://{{ include "pulsetrace.fullname" . }}-envoy:{{ .Values.envoy.service.grpcPort }}
+      protocol: grpc
+
+    otel_metrics_export:
+      endpoint: http://{{ include "pulsetrace.fullname" . }}-envoy:{{ .Values.envoy.service.grpcPort }}
+      protocol: grpc
+{{- end }}

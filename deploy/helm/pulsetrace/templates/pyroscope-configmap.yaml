@@ -1,0 +1,28 @@
+{{- if .Values.profiling.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-pyroscope-config
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pyroscope
+data:
+  pyroscope.yaml: |
+    server:
+      http_listen_port: {{ .Values.profiling.service.port }}
+
+    storage:
+      backend: {{ .Values.profiling.storage.backend | quote }}
+      {{- if eq .Values.profiling.storage.backend "s3" }}
+      s3:
+        endpoint: {{ .Values.profiling.storage.s3.endpoint | quote }}
+        bucket_name: {{ .Values.profiling.storage.s3.bucketName | quote }}
+        region: {{ .Values.profiling.storage.s3.region | quote }}
+        insecure: {{ .Values.profiling.storage.s3.insecure }}
+        access_key_id: ${PYROSCOPE_S3_ACCESS_KEY_ID}
+        secret_access_key: ${PYROSCOPE_S3_SECRET_ACCESS_KEY}
+      {{- end }}
+
+    pyroscopedb:
+      data_path: /var/lib/pyroscope
+{{- end }}

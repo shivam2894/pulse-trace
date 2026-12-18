@@ -16,6 +16,13 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: 10MB
+      max-request-size: 12MB
+      file-size-threshold: 64KB
+      resolve-lazily: true
 
 apm:
   storage:
@@ -23,10 +30,50 @@ apm:
       url: jdbc:clickhouse://${CLICKHOUSE_HOST:localhost}:${CLICKHOUSE_HTTP_PORT:8123}/${CLICKHOUSE_DB:apm_telemetry}
       username: ${CLICKHOUSE_USER:apm_ch_user}
       password: ${CLICKHOUSE_PASSWORD:}
-      trace-retention-days: 7
-      metric-retention-days: 30
+      trace-retention-days: ${CLICKHOUSE_TRACE_RETENTION_DAYS:7}
+      metric-retention-days: ${CLICKHOUSE_METRIC_RETENTION_DAYS:30}
+      query:
+        max-concurrent: ${CLICKHOUSE_QUERY_MAX_CONCURRENT:16}
+        queue-capacity: ${CLICKHOUSE_QUERY_QUEUE_CAPACITY:64}
+        max-per-tenant: ${CLICKHOUSE_QUERY_MAX_PER_TENANT:6}
+        timeout-seconds: ${CLICKHOUSE_QUERY_TIMEOUT_SECONDS:10}
+        max-execution-time-seconds: ${CLICKHOUSE_MAX_EXECUTION_TIME_SECONDS:10}
   ingestion:
     core-pool-size: ${INGESTION_CORE_THREADS:4}
     max-pool-size: ${INGESTION_MAX_THREADS:16}
     queue-capacity: ${INGESTION_QUEUE_CAPACITY:1024}
     max-spans-per-second-per-tenant: ${INGESTION_MAX_SPANS_PER_SEC:10000}
+  admin:
+    username: ${APM_ADMIN_USERNAME:admin}
+    password: ${APM_ADMIN_PASSWORD:}
+  internal:
+    otlp-auth-secret: ${PULSETRACE_INTERNAL_AUTH_SECRET:}
+    alertmanager-sink-secret: ${PULSETRACE_ALERTMANAGER_SINK_SECRET:}
+    metrics-scrape-secret: ${PULSETRACE_METRICS_SCRAPE_SECRET:}
+  ratelimit:
+    agent-requests-per-minute: ${APM_AGENT_RATE_LIMIT_PER_MIN:120}
+    internal-auth-rpm: ${APM_INTERNAL_AUTH_RPM:6000}
+    alertmanager-rpm: ${APM_ALERTMANAGER_RPM:300}
+  profiling:
+    enabled: ${APM_PROFILING_ENABLED:false}
+    base-url: ${PYROSCOPE_BASE_URL:http://localhost:4040}
+    connect-timeout-ms: ${APM_PROFILING_CONNECT_TIMEOUT_MS:2000}
+    request-timeout-ms: ${APM_PROFILING_REQUEST_TIMEOUT_MS:5000}
+    max-concurrent-queries: ${APM_PROFILING_MAX_CONCURRENT_QUERIES:8}
+    max-concurrent-ingest: ${APM_PROFILING_MAX_CONCURRENT_INGEST:8}
+    max-response-bytes: ${APM_PROFILING_MAX_RESPONSE_BYTES:4194304}
+    max-ingest-bytes: ${APM_PROFILING_MAX_INGEST_BYTES:10485760}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      show-details: when_authorized
+    prometheus:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}

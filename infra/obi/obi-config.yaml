@@ -1,0 +1,17 @@
+discovery:
+  exclude_otel_instrumented_services: true
+  exclude_instrument:
+    - exe_path: "{*/otelcol,*/otelcol-contrib,*/envoy,*/pyroscope,*/dockerd,*/docker-proxy,*/containerd}"
+  instrument:
+    - open_ports: "1-65535"
+
+ebpf:
+  track_request_headers: false
+
+otel_traces_export:
+  endpoint: http://envoy:4317
+  protocol: grpc
+
+otel_metrics_export:
+  endpoint: http://envoy:4317
+  protocol: grpc

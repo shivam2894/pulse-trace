@@ -1,0 +1,43 @@
+{{- if .Values.apmServer.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-ingress
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+  {{- with .Values.apmServer.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.apmServer.ingress.className }}
+  ingressClassName: {{ .Values.apmServer.ingress.className }}
+  {{- end }}
+  {{- if or .Values.global.tls.enabled .Values.apmServer.ingress.tls }}
+  tls:
+    {{- if .Values.apmServer.ingress.tls }}
+    {{- toYaml .Values.apmServer.ingress.tls | nindent 4 }}
+    {{- else }}
+    - hosts:
+        {{- range .Values.apmServer.ingress.hosts }}
+        - {{ .host | quote }}
+        {{- end }}
+      secretName: {{ .Values.global.tls.secretName }}
+    {{- end }}
+  {{- end }}
+  rules:
+    {{- range .Values.apmServer.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ include "pulsetrace.fullname" $ }}-apm-server
+                port:
+                  number: {{ $.Values.apmServer.service.port }}
+          {{- end }}
+    {{- end }}
+{{- end }}

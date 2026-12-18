@@ -1,0 +1,14 @@
+apiVersion: v2
+name: pulsetrace
+description: Enterprise-grade OpenTelemetry-native Application Performance Monitoring (PulseTrace APM)
+type: application
+version: 0.11.0
+appVersion: "0.1.0"
+keywords:
+  - apm
+  - observability
+  - opentelemetry
+  - clickhouse
+  - pulsetrace
+maintainers:
+  - name: PulseTrace Platform Team

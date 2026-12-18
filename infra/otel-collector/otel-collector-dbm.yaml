@@ -1,0 +1,56 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  postgresql:
+    endpoint: postgres:5432
+    transport: tcp
+    username: ${env:POSTGRES_USER}
+    password: ${env:POSTGRES_PASSWORD}
+    databases:
+      - ${env:POSTGRES_DB}
+    collection_interval: 15s
+    tls:
+      insecure: true
+
+processors:
+  resource/dbm_source:
+    attributes:
+      - key: pulsetrace.dbm.source
+        value: "otel-collector-dbm"
+        action: upsert
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 192
+    spike_limit_mib: 48
+  batch:
+    send_batch_size: 512
+    timeout: 5s
+
+exporters:
+  # Route DBM telemetry through Envoy OTLP ext_authz so tenant_id is resolved
+  # authoritatively from PULSETRACE_DBM_API_KEY (never hardcoded).
+  otlp/envoy:
+    endpoint: envoy:4317
+    tls:
+      insecure: true
+    headers:
+      x-apm-api-key: ${env:PULSETRACE_DBM_API_KEY}
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    metrics/dbm:
+      receivers: [postgresql]
+      processors: [resource/dbm_source, memory_limiter, batch]
+      exporters: [otlp/envoy]

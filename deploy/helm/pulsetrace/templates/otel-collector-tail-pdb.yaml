@@ -1,0 +1,13 @@
+{{- if .Values.otelCollectorTail.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-otel-collector-tail
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.otelCollectorTail.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "pulsetrace.componentSelector" (dict "context" . "component" "otel-collector-tail") | nindent 6 }}
+{{- end }}

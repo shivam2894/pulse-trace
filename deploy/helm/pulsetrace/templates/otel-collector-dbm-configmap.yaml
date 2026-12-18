@@ -1,0 +1,64 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-otel-collector-dbm-config
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: otel-collector-dbm
+data:
+  config.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    receivers:
+      postgresql:
+        endpoint: {{ include "pulsetrace.fullname" . }}-postgres:5432
+        transport: tcp
+        username: ${env:POSTGRES_USER}
+        password: ${env:POSTGRES_PASSWORD}
+        databases:
+          - ${env:POSTGRES_DB}
+        collection_interval: 15s
+        tls:
+          insecure: true
+
+    processors:
+      resource/dbm_source:
+        attributes:
+          - key: pulsetrace.dbm.source
+            value: "otel-collector-dbm"
+            action: upsert
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 192
+        spike_limit_mib: 48
+      batch:
+        send_batch_size: 512
+        timeout: 5s
+
+    exporters:
+      # Tenant identity is derived authoritatively by Envoy ext_authz from PULSETRACE_DBM_API_KEY.
+      otlp/envoy:
+        endpoint: {{ include "pulsetrace.fullname" . }}-envoy:{{ .Values.envoy.service.grpcPort }}
+        tls:
+          insecure: true
+        headers:
+          x-apm-api-key: ${env:PULSETRACE_DBM_API_KEY}
+
+    service:
+      extensions: [health_check]
+      telemetry:
+        metrics:
+          level: detailed
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: 0.0.0.0
+                    port: 8888
+      pipelines:
+        metrics/dbm:
+          receivers: [postgresql]
+          processors: [resource/dbm_source, memory_limiter, batch]
+          exporters: [otlp/envoy]

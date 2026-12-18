@@ -1,0 +1,19 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5433}/${POSTGRES_DB:apm_control}
+    username: ${POSTGRES_USER:apm_user}
+    password: ${POSTGRES_PASSWORD:apm_local_dev_password}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+apm:
+  admin:
+    username: test-admin
+    password: test-admin-password-123
+  internal:
+    otlp-auth-secret: test-internal-otlp-secret-10a
+    alertmanager-sink-secret: test-alertmanager-sink-secret-10a
+    metrics-scrape-secret: test-metrics-scrape-secret-10a
+  ratelimit:
+    agent-requests-per-minute: 50

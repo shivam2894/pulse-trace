@@ -1,0 +1,159 @@
+# Production-Oriented HA Profile for PulseTrace APM.
+# - Stateless control/ingestion tiers run >=2 replicas with PodDisruptionBudgets.
+# - ClickHouse runs 2+ replicas with ReplicatedMergeTree + 3-node ClickHouse Keeper quorum.
+# - PostgreSQL enables WAL archiving for Point-In-Time Recovery (PITR).
+# - Synthetic runner enforces restrictive Kubernetes NetworkPolicy egress controls.
+
+global:
+  tls:
+    enabled: true
+    secretName: "pulsetrace-prod-tls"
+
+apmServer:
+  replicas: 2
+  pdb:
+    enabled: true
+    minAvailable: 1
+  resources:
+    requests:
+      cpu: "1"
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  env:
+    controlPlaneMaxThreads: 128
+    ingestionCoreThreads: 8
+    ingestionMaxThreads: 32
+    ingestionQueueCapacity: 2048
+    internalAuthRpm: 30000
+    clickhouseQueryMaxConcurrent: 24
+    clickhouseQueryQueueCapacity: 96
+    clickhouseQueryMaxPerTenant: 8
+    clickhouseQueryTimeoutSeconds: 15
+    clickhouseMaxExecutionTimeSeconds: 15
+
+envoy:
+  replicas: 2
+  pdb:
+    enabled: true
+    minAvailable: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+otelCollector:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+
+otelCollectorTail:
+  replicas: 2
+  pdb:
+    enabled: true
+    minAvailable: 1
+  persistence:
+    enabled: true
+    size: 10Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+
+syntheticRunner:
+  replicas: 2
+  networkPolicy:
+    enabled: true
+
+postgres:
+  persistence:
+    enabled: true
+    size: 50Gi
+  walArchiving:
+    enabled: true
+    archiveTimeoutSeconds: 60
+  resources:
+    requests:
+      cpu: "1"
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+clickhouseKeeper:
+  enabled: true
+  replicas: 3
+  persistence:
+    enabled: true
+    size: 20Gi
+  resources:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+
+clickhouse:
+  replicas: 2
+  clusterName: "pulsetrace_cluster"
+  replicated: true
+  persistence:
+    enabled: true
+    size: 100Gi
+  resources:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+    limits:
+      cpu: "4"
+      memory: 16Gi
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: "15s"
+
+profiling:
+  enabled: false
+  retention: "336h"
+  storage:
+    backend: "s3"
+    s3:
+      endpoint: "https://s3.example.internal"
+      bucketName: "pulsetrace-pyroscope-prod"
+      region: "us-east-1"
+      insecure: false
+  persistence:
+    enabled: true
+    size: 50Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+ebpf:
+  enabled: false
+  environmentName: "prod"
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi

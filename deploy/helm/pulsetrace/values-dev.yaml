@@ -1,0 +1,74 @@
+# Development / Single-Node Profile for PulseTrace APM.
+# WARNING: This profile is NOT highly available. ClickHouse runs single-node MergeTree
+# without ClickHouse Keeper, and stateless workloads run 1 replica each.
+
+apmServer:
+  replicas: 1
+  pdb:
+    enabled: false
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+envoy:
+  replicas: 1
+  pdb:
+    enabled: false
+
+otelCollector:
+  replicas: 1
+
+otelCollectorTail:
+  replicas: 1
+  pdb:
+    enabled: false
+  persistence:
+    size: 1Gi
+
+syntheticRunner:
+  replicas: 1
+  networkPolicy:
+    enabled: true
+
+postgres:
+  persistence:
+    size: 5Gi
+  walArchiving:
+    enabled: false
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+clickhouseKeeper:
+  enabled: false
+
+clickhouse:
+  replicas: 1
+  replicated: false
+  persistence:
+    size: 10Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+profiling:
+  enabled: false
+  retention: "168h"
+  persistence:
+    size: 5Gi
+
+ebpf:
+  enabled: false
+  environmentName: "dev"

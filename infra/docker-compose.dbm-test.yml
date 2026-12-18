@@ -1,0 +1,49 @@
+# Dedicated local integration test databases for Phase 13B (Oracle Free, SQL Server 2022, MongoDB 7.0)
+# Bound strictly to 127.0.0.1 with test-only credentials.
+services:
+  oracle-free:
+    image: gvenzl/oracle-free:23.5-slim-faststart
+    container_name: apm-test-oracle
+    environment:
+      ORACLE_PASSWORD: P13bOracleTestPass!23
+      APP_USER: pulsetrace_app
+      APP_USER_PASSWORD: P13bOracleTestPass!23
+    ports:
+      - "127.0.0.1:11521:1521"
+    healthcheck:
+      test: ["CMD-SHELL", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    mem_limit: 2560m
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-CU16-ubuntu-22.04
+    container_name: apm-test-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: P13bSqlTestPass!23
+      MSSQL_PID: Express
+    ports:
+      - "127.0.0.1:11433:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'P13bSqlTestPass!23' -C -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    mem_limit: 1536m
+
+  mongodb:
+    image: mongo:7.0
+    container_name: apm-test-mongodb
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: P13bMongoTestPass!23
+    ports:
+      - "127.0.0.1:27018:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    mem_limit: 512m

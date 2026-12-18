@@ -1,0 +1,206 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  file_storage:
+    directory: /var/lib/otelcol/file_storage
+    create_directory: true
+    timeout: 10s
+    max_size: 536870912
+    compaction:
+      on_start: true
+      on_rebound: true
+      directory: /var/lib/otelcol/file_storage/compaction
+      cleanup_on_start: true
+      rebound_needed_threshold_mib: 64
+      rebound_trigger_threshold_mib: 128
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:14317
+        include_metadata: true
+      http:
+        endpoint: 0.0.0.0:14318
+        include_metadata: true
+  hostmetrics:
+    collection_interval: 15s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+      load:
+      disk:
+      filesystem:
+        metrics:
+          system.filesystem.utilization:
+            enabled: true
+      network:
+      paging:
+      processes:
+  docker_stats:
+    endpoint: tcp://docker-socket-proxy:2375
+    collection_interval: 15s
+    timeout: 5s
+    metrics:
+      container.cpu.utilization:
+        enabled: true
+      container.memory.percent:
+        enabled: true
+  filelog:
+    include:
+      - /var/log/pulsetrace/*.log
+    start_at: beginning
+    storage: file_storage
+    include_file_name: true
+    include_file_path: true
+    multiline:
+      line_start_pattern: '^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|\s*\{)'
+    operators:
+      - type: json_parser
+        id: parse_json
+        on_error: send
+        if: 'body matches "^\\s*\\{"'
+        severity:
+          parse_from: attributes.level
+          on_error: send
+        trace:
+          trace_id:
+            parse_from: attributes.trace_id
+          span_id:
+            parse_from: attributes.span_id
+          on_error: send
+      - type: time_parser
+        id: parse_ts_millis
+        if: 'attributes.timestamp != nil and attributes.timestamp matches ".*\\.[0-9]+.*"'
+        parse_from: attributes.timestamp
+        layout: '%Y-%m-%dT%H:%M:%S.%LZ'
+        on_error: send
+      - type: time_parser
+        id: parse_ts_seconds
+        if: 'attributes.timestamp != nil and not (attributes.timestamp matches ".*\\.[0-9]+.*")'
+        parse_from: attributes.timestamp
+        layout: '%Y-%m-%dT%H:%M:%SZ'
+        on_error: send
+
+processors:
+  resource/pulsetrace_identity:
+    attributes:
+      - key: pulsetrace.tenant.id
+        from_context: metadata.x-pulsetrace-tenant-id
+        action: upsert
+      - key: pulsetrace.application.id
+        from_context: metadata.x-pulsetrace-application-id
+        action: upsert
+      - key: pulsetrace.environment.id
+        from_context: metadata.x-pulsetrace-environment-id
+        action: upsert
+  resource/infra_defaults:
+    attributes:
+      - key: pulsetrace.tenant.id
+        value: "00000000-0000-0000-0000-000000000001"
+        action: insert
+      - key: host.name
+        value: "pulsetrace-local-host"
+        action: insert
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 384
+    spike_limit_mib: 96
+  batch:
+    send_batch_size: 1024
+    timeout: 2s
+
+connectors:
+  spanmetrics:
+    namespace: pulsetrace.spanmetrics
+    metrics_flush_interval: 15s
+    aggregation_temporality: AGGREGATION_TEMPORALITY_DELTA
+    histogram:
+      explicit:
+        buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1000ms, 2500ms, 5000ms]
+    dimensions:
+      - name: pulsetrace.tenant.id
+      - name: pulsetrace.application.id
+      - name: pulsetrace.environment.id
+      - name: deployment.environment.name
+      - name: http.request.method
+      - name: http.route
+    exemplars:
+      enabled: false
+
+exporters:
+  loadbalancing:
+    routing_key: traceID
+    protocol:
+      otlp:
+        tls:
+          insecure: true
+        retry_on_failure:
+          enabled: true
+          initial_interval: 1s
+          max_interval: 10s
+          max_elapsed_time: 60s
+    resolver:
+      static:
+        hostnames:
+          - otel-collector-tail-1:14317
+          - otel-collector-tail-2:14317
+  clickhouse:
+    endpoint: tcp://clickhouse:9000?database=${env:CLICKHOUSE_DB}&compress=lz4
+    username: ${env:CLICKHOUSE_USER}
+    password: ${env:CLICKHOUSE_PASSWORD}
+    create_schema: true
+    ttl: 168h
+    sending_queue:
+      enabled: true
+      queue_size: 1000
+      storage: file_storage
+      block_on_overflow: false
+    retry_on_failure:
+      enabled: true
+      initial_interval: 2s
+      max_interval: 30s
+      max_elapsed_time: 120s
+
+service:
+  extensions: [health_check, file_storage]
+  telemetry:
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [resource/pulsetrace_identity, memory_limiter]
+      exporters: [spanmetrics, loadbalancing]
+    metrics:
+      receivers: [otlp]
+      processors: [resource/pulsetrace_identity, memory_limiter, batch]
+      exporters: [clickhouse]
+    metrics/spanmetrics:
+      receivers: [spanmetrics]
+      processors: [memory_limiter, batch]
+      exporters: [clickhouse]
+    metrics/infra:
+      receivers: [hostmetrics, docker_stats]
+      processors: [resource/infra_defaults, memory_limiter, batch]
+      exporters: [clickhouse]
+    logs:
+      receivers: [otlp]
+      processors: [resource/pulsetrace_identity, memory_limiter, batch]
+      exporters: [clickhouse]
+    logs/filelog:
+      receivers: [filelog]
+      processors: [resource/infra_defaults, memory_limiter, batch]
+      exporters: [clickhouse]

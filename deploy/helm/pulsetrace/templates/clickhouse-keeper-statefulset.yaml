@@ -1,0 +1,87 @@
+{{- if .Values.clickhouseKeeper.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-clickhouse-keeper
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: clickhouse-keeper
+spec:
+  serviceName: {{ include "pulsetrace.fullname" . }}-clickhouse-keeper-headless
+  replicas: {{ .Values.clickhouseKeeper.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "pulsetrace.componentSelector" (dict "context" . "component" "clickhouse-keeper") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pulsetrace.labels" . | nindent 8 }}
+        {{- include "pulsetrace.componentSelector" (dict "context" . "component" "clickhouse-keeper") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pulsetrace.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "pulsetrace.componentSelector" (dict "context" . "component" "clickhouse-keeper") | nindent 20 }}
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: clickhouse-keeper
+          image: "{{ .Values.clickhouseKeeper.image.repository }}:{{ .Values.clickhouseKeeper.image.tag }}"
+          imagePullPolicy: {{ .Values.clickhouseKeeper.image.pullPolicy }}
+          command:
+            - sh
+            - -ec
+            - |
+              ORDINAL="${HOSTNAME##*-}"
+              export KEEPER_SERVER_ID=$((ORDINAL + 1))
+              exec clickhouse-keeper --config-file=/etc/clickhouse-keeper/keeper_config.xml
+          ports:
+            - name: client
+              containerPort: 9181
+            - name: raft
+              containerPort: 9234
+          readinessProbe:
+            tcpSocket:
+              port: client
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: client
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.clickhouseKeeper.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/clickhouse-keeper
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/clickhouse-keeper
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "pulsetrace.fullname" . }}-clickhouse-keeper-config
+  {{- if .Values.clickhouseKeeper.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.global.storageClass }}
+        storageClassName: {{ .Values.global.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.clickhouseKeeper.persistence.size }}
+  {{- else }}
+        - name: data
+          emptyDir: {}
+  {{- end }}
+{{- end }}

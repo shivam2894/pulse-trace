@@ -1,0 +1,72 @@
+{{- if .Values.opamp.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pulsetrace.fullname" . }}-opamp-server
+  labels:
+    {{- include "pulsetrace.labels" . | nindent 4 }}
+    app.kubernetes.io/component: opamp-server
+spec:
+  replicas: {{ .Values.opamp.replicas }}
+  selector:
+    matchLabels:
+      {{- include "pulsetrace.componentSelector" (dict "context" . "component" "opamp-server") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pulsetrace.componentSelector" (dict "context" . "component" "opamp-server") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pulsetrace.serviceAccountName" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: opamp-server
+          image: "{{ .Values.opamp.image.repository }}:{{ .Values.opamp.image.tag }}"
+          imagePullPolicy: {{ .Values.opamp.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: opamp
+              containerPort: {{ .Values.opamp.service.port }}
+            - name: health
+              containerPort: {{ .Values.opamp.service.healthPort }}
+          env:
+            - name: OPAMP_LISTEN_ADDR
+              value: "0.0.0.0:{{ .Values.opamp.service.port }}"
+            - name: OPAMP_HEALTH_ADDR
+              value: "0.0.0.0:{{ .Values.opamp.service.healthPort }}"
+            - name: CONTROL_PLANE_URL
+              value: "http://{{ include "pulsetrace.fullname" . }}-apm-server:{{ .Values.apmServer.service.port }}"
+            - name: PULSETRACE_INTERNAL_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pulsetrace.secretName" . }}
+                  key: INTERNAL_AUTH_SECRET
+            - name: OPAMP_MAX_CONNECTIONS
+              value: {{ .Values.opamp.maxConnections | quote }}
+            - name: OPAMP_AUTH_RPM_PER_IP
+              value: {{ .Values.opamp.authRpmPerIp | quote }}
+            - name: OPAMP_SYNC_INTERVAL_SECONDS
+              value: {{ .Values.opamp.syncIntervalSeconds | quote }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.opamp.resources | nindent 12 }}
+{{- end }}
