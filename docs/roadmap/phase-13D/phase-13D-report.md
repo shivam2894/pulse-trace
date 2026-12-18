@@ -62,17 +62,16 @@ Phase 13D completes the final planned milestone of Phase 13 by delivering:
   - Rejects `REDIS`/`MONGODB`, statements > 4000 chars, non-`SELECT` statements, `;` multi-statements, comments (`--`, `/*`), `EXPLAIN ANALYZE`, and DML/DDL keywords (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `TRUNCATE`, `CREATE`, `GRANT`, `REVOKE`, `EXEC`, `CALL`, `COPY`, `MERGE`).
   - Executes read-only (`conn.setReadOnly(true)`, `stmt.setQueryTimeout(5)`) vendor `EXPLAIN` (`EXPLAIN (FORMAT JSON)` for PostgreSQL, `EXPLAIN FORMAT=JSON` for MySQL/MariaDB, `SET SHOWPLAN_XML ON` for SQL Server, `EXPLAIN PLAN FOR` + `DBMS_XPLAN.DISPLAY()` for Oracle) and records `DBM_SAFE_EXPLAIN_EXECUTED`.
 
-## 10. Workstream 13D-3 — Native Linux OBI Benchmark (IMPLEMENTATION COMPLETE — READY FOR HOSTED LINUX EXECUTION)
-- **Hosted Linux Benchmark Execution (Run `50336999937`, 2026-12-18):**
-  - **Workflow URL:** `https://github.com/shivam2894/pulse-trace/actions/runs/50336999937` (`workflow_dispatch`, `ubuntu-24.04`, commit `5f57ffd`).
-  - **Artifact:** `phase-13d-obi-linux-benchmark` (ID `17243239978`, `3620` bytes).
-  - **Runner Preflight (PASSED):** `Linux runnervmdxvd2 7.0.0-1020-azure x86_64` (`Ubuntu 24.04.5 LTS`, `4` vCPUs `AMD EPYC 7763`, `15983 MiB` RAM), `/sys/kernel/btf/vmlinux` = `7,320,981` bytes, `bpffs_type=bpf_fs`, `cgroup2fs`, `/usr/sbin/bpftool`, Docker `28.0.4`.
-  - **Exact Failure:** Step `[2/4] Starting Workloads` failed (`exit code 1`) on `docker pull otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02` (`manifest unknown`, truncated/mismatched digest string; valid local digest is `sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0`).
-  - **13D-3 Hosted Benchmark Status:** **BLOCKED — HOSTED LINUX ENVIRONMENT OR EVIDENCE REQUIREMENT NOT MET** (awaiting authorization to fix `OTELCOL_IMAGE` digest in `run-linux-benchmark.sh` and re-run).
-- **Final Validated Implementation (`benchmark_lib.py`, `run-linux-benchmark.sh`, `test_benchmark_math.py`, `.github/workflows/phase-13d-obi-linux-benchmark.yml`):**
-  - Process-level eBPF attribution (`ATTACHED_AND_ATTRIBUTED` vs `LOADED_ONLY` vs `NOT_ATTACHED` vs `UNVERIFIABLE`) matching `obi_pids` against `bpftool prog show -j` `pids` and `bpftool link|perf|net show -j`.
-  - Numeric iteration ordering (`1..N`, verified up to 10 iterations), mandatory request accounting (`total_requests`, `successful_requests`, `failed_requests`), per-iteration numerical validation (`validate_iteration_numerics` before aggregation), synchronized workload-bounded `0.5s` sampling (`run_sampling_window` with `start_event`/`stop_event`, `MIN_SAMPLES_PER_ITERATION=5`, `MIN_DURATION_SEC=2.0`, timestamp span & gap checks, `sampler_thread.join(timeout=5.0)`), strict resource-level OTLP metric identity (`GO_SERVICES`, `NODE_SERVICES`), and per-iteration log preservation.
-  - **Local Validation:** `python3 -m py_compile` (`OK`), `python3 -m unittest performance/obi/test_benchmark_math.py -v` (`9/9` passed), `bash -n` (`BASH_SYNTAX_OK`), `ruby -ryaml` (`YAML_AND_SECURITY_OK`).
+## 10. Workstream 13D-3 — Native Linux OBI Benchmark (FAIL — BENCHMARK ACCEPTANCE CRITERIA NOT MET)
+- **Hosted Linux Benchmark Execution (Run `50339249475`, 2026-12-18):**
+  - **Workflow URL:** `https://github.com/shivam2894/pulse-trace/actions/runs/50339249475` (`workflow_dispatch`, `ubuntu-24.04`, commit `eb2820f`).
+  - **Runner Environment:** `Ubuntu 24.04.5 LTS`, kernel `7.0.0-1020-azure` `x86_64`, `4` vCPUs (`AMD EPYC 7763`), `15,983 MiB` RAM, `/sys/kernel/btf/vmlinux` (`7,320,981` bytes), `/sys/fs/bpf` (`bpf_fs`), `/usr/sbin/bpftool`. *(Shared GitHub-hosted Linux VM; not bare-metal dedicated hardware.)*
+  - **eBPF & Telemetry Verification:** `ATTACHED_AND_ATTRIBUTED` on all 3 OBI iterations; `3/3` baseline and `3/3` OBI iterations complete (`0` failed requests across `180,000` total requests, `0` sampling errors); `446,464` spans (`332,392` `go_app`, `114,072` `node_app`) and `98` valid metric records (`525` workload data points: `246` `go_app`, `279` `node_app`).
+  - **Measured Performance (`go_app -> node_app`, `30,000` reqs/iter, concurrency `10`):**
+    - Baseline mean: CPU `103.475%`, p50 `5.282 ms`, p95 `9.744 ms`, p99 `12.416 ms`, throughput `1740.89 req/s`, app mem `60.13 MiB`.
+    - OBI (`otel/ebpf-instrument:v1.0.0`) mean: total CPU `186.361%` (OBI-only `41.608%`, CV `10.36%`), p50 `6.761 ms`, p95 `13.356 ms`, p99 `17.906 ms`, throughput `1337.047 req/s`, OBI mem `389.45 MiB`.
+    - **Overhead vs `< 2.0%` Target:** CPU overhead **`+80.1%`**, p95 latency overhead **`+37.07%`**, p50 **`+28.0%`**, p99 **`+44.22%`**, throughput **`-23.2%`**.
+  - **13D-3 Disposition:** **FAIL — BENCHMARK ACCEPTANCE CRITERIA NOT MET** *(un-sampled 100% OTLP trace/metric export on `~1,741 req/s` micro-HTTP workload exceeded the `< 2%` CPU and p95 latency thresholds).*
 
 ## 11. Workstream 13D-4 — Calico NetworkPolicy Packet-Drop Verification (PASS)
 - **Cluster:** `kind` cluster `pt-calico-13d` with `disableDefaultCNI: true`, `podSubnet: 192.168.0.0/16`, and Calico `v3.29.1` (`calico-node` + `calico-kube-controllers` Ready).

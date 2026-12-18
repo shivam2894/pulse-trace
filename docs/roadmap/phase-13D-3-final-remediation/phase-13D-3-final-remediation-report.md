@@ -94,4 +94,17 @@ Executed `python3 -m unittest performance/obi/test_benchmark_math.py -v` (**7/7 
   - `assessment.json`: `{"status": "BLOCKED", "reason": "Aborted unexpectedly with exit code 1."}`
   - Job log line 160: `Error response from daemon: manifest for otel/opentelemetry-collector-contrib@sha256:f563e1c934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02 not found: manifest unknown`
   - Root cause: `OTELCOL_IMAGE` in `performance/obi/run-linux-benchmark.sh` had a corrupted digest suffix (valid digest for `otel/opentelemetry-collector-contrib:0.167.0` is `sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0`).
-- **Disposition:** **BLOCKED — HOSTED LINUX ENVIRONMENT OR EVIDENCE REQUIREMENT NOT MET** *(implementation not modified automatically per Section 6; awaiting separate authorization to fix the `OTELCOL_IMAGE` digest and re-run).*
+---
+
+## 15. Final Hosted Linux Benchmark Execution (Run `50339249475`, 2026-12-18)
+- **Workflow Run:** `50339249475` (`https://github.com/shivam2894/pulse-trace/actions/runs/50339249475`), `workflow_dispatch` on `main` (`eb2820f`), `ubuntu-24.04` (`7.0.0-1020-azure`, `AMD EPYC 7763`, `4` vCPUs, `15,983 MiB` RAM).
+- **Verification Gates Passed:**
+  - `ATTACHED_AND_ATTRIBUTED` on all 3 OBI iterations (`bpftool perf.pid` + `bpftool link` correlation).
+  - `3/3` baseline and `3/3` OBI iterations complete (`0` failed requests across `180,000` total requests, `0` sampling errors).
+  - Structured OTLP verification: `446,464` spans (`332,392` `go_app`, `114,072` `node_app`), `98` valid metric records (`246` `go_app` + `279` `node_app` data points), `0` malformed JSON lines.
+- **Performance Results (`30,000` requests/iter, concurrency `10`):**
+  - Baseline: CPU `103.475%` (CV `2.18%`), p50 `5.282 ms`, p95 `9.744 ms` (CV `0.7%`), p99 `12.416 ms`, throughput `1740.89 req/s`, app mem `60.13 MiB`.
+  - OBI (`otel/ebpf-instrument:v1.0.0`): total CPU `186.361%` (CV `10.36%`, OBI-only `41.608%`), p50 `6.761 ms`, p95 `13.356 ms` (CV `5.37%`), p99 `17.906 ms`, throughput `1337.047 req/s`, OBI mem `389.45 MiB`.
+  - **Overhead:** CPU **`+80.1%`**, p95 **`+37.07%`**, p50 **`+28.0%`**, p99 **`+44.22%`**, throughput **`-23.2%`**.
+  - **Variance Qualification:** `HIGH_VARIANCE_QUALIFICATION` (OBI total CPU CV `10.36%` on shared GitHub-hosted VM).
+- **Final Disposition:** **FAIL — BENCHMARK ACCEPTANCE CRITERIA NOT MET** *(all verification gates succeeded on native Linux, and the measured overhead exceeded the `< 2.0%` CPU and p95 latency targets without altering thresholds).*
