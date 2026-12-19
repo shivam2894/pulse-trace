@@ -1,0 +1,35 @@
+# Explicit opt-in high-throughput OBI profile (Phase 13D-4D).
+# Trade-offs vs canonical infra/obi/obi-config.yaml:
+#   1. skip_go_specific_tracers: true disables Go uprobe internal subspans ("in queue", "processing")
+#      while preserving HTTP SERVER/CLIENT spans and W3C traceparent correlation.
+#   2. parentbased_traceidratio (0.05) head-samples 5% of traces at OBI, bypassing Phase 5
+#      Collector tail sampling for the 95% of traces discarded upstream.
+#   3. RED metrics remain at 100% collection (interval: 2s).
+# Override target ports per environment via OTEL_EBPF_OPEN_PORT (e.g. "8080,8443").
+
+discovery:
+  exclude_otel_instrumented_services: true
+  skip_go_specific_tracers: true
+  exclude_instrument:
+    - exe_path: "{*/otelcol,*/otelcol-contrib,*/envoy,*/pyroscope,*/dockerd,*/docker-proxy,*/containerd}"
+  instrument:
+    - open_ports: "1-65535"
+
+ebpf:
+  track_request_headers: false
+  wakeup_len: 500
+  batch_length: 100
+  stats_wakeup_data_bytes: 16384
+  high_request_volume: true
+
+otel_traces_export:
+  endpoint: http://envoy:4317
+  protocol: grpc
+  sampler:
+    name: parentbased_traceidratio
+    arg: "0.05"
+
+otel_metrics_export:
+  endpoint: http://envoy:4317
+  protocol: grpc
+  interval: 2s

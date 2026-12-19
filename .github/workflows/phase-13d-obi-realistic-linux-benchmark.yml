@@ -1,0 +1,70 @@
+name: Phase 13D-4E — Realistic Spring Boot + PostgreSQL OBI Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_configuration_validation:
+        description: 'Validate all 4 OBI v1.0.0 configs and systemd unit'
+        required: false
+        default: true
+        type: boolean
+      run_canonical_benchmark:
+        description: 'Run paired canonical OBI benchmark'
+        required: false
+        default: true
+        type: boolean
+      run_high_throughput_benchmark:
+        description: 'Run paired high-throughput OBI benchmark'
+        required: false
+        default: true
+        type: boolean
+      enable_obi_pprof:
+        description: 'Capture optional OBI pprof data'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase-13d-4e-realistic-obi-benchmark
+  cancel-in-progress: false
+
+jobs:
+  realistic-linux-obi-benchmark:
+    name: Realistic Spring Boot + PostgreSQL OBI Benchmark (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Ensure bpftool is available on runner
+        run: |
+          if ! command -v bpftool >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -qq bpftool || true
+          fi
+
+      - name: Execute Phase 13D-4E Realistic Benchmark
+        env:
+          BENCH_RUN_CONFIG_VALIDATION: ${{ inputs.run_configuration_validation }}
+          BENCH_RUN_CANONICAL: ${{ inputs.run_canonical_benchmark }}
+          BENCH_RUN_HIGH_THROUGHPUT: ${{ inputs.run_high_throughput_benchmark }}
+          BENCH_ENABLE_OBI_PPROF: ${{ inputs.enable_obi_pprof }}
+          BENCH_OUT_DIR: ${{ runner.temp }}/phase-13d-4e-realistic-benchmark
+        run: |
+          chmod +x performance/obi-realistic/run-realistic-benchmark.sh
+          ./performance/obi-realistic/run-realistic-benchmark.sh
+
+      - name: Upload Phase 13D-4E Artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: phase-13d-4e-realistic-obi-benchmark
+          path: ${{ runner.temp }}/phase-13d-4e-realistic-benchmark/
+          retention-days: 30

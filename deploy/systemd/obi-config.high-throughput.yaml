@@ -1,0 +1,30 @@
+# Explicit opt-in high-throughput OBI profile for systemd hosts (Phase 13D-4D).
+# See infra/obi/obi-config.high-throughput.yaml for documented trade-offs.
+# Override target ports per host in /etc/pulsetrace/obi.env via OTEL_EBPF_OPEN_PORT.
+
+discovery:
+  exclude_otel_instrumented_services: true
+  skip_go_specific_tracers: true
+  exclude_instrument:
+    - exe_path: "{*/otelcol,*/otelcol-contrib,*/envoy,*/pyroscope,*/dockerd,*/docker-proxy,*/containerd}"
+  instrument:
+    - open_ports: "1-65535"
+
+ebpf:
+  track_request_headers: false
+  wakeup_len: 500
+  batch_length: 100
+  stats_wakeup_data_bytes: 16384
+  high_request_volume: true
+
+otel_traces_export:
+  endpoint: https://pulsetrace-envoy.example.internal:4317
+  protocol: grpc
+  sampler:
+    name: parentbased_traceidratio
+    arg: "0.05"
+
+otel_metrics_export:
+  endpoint: https://pulsetrace-envoy.example.internal:4317
+  protocol: grpc
+  interval: 2s

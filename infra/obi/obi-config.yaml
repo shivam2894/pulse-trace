@@ -7,6 +7,10 @@ discovery:
 
 ebpf:
   track_request_headers: false
+  wakeup_len: 500
+  batch_length: 100
+  stats_wakeup_data_bytes: 16384
+  high_request_volume: true
 
 otel_traces_export:
   endpoint: http://envoy:4317
@@ -15,3 +19,4 @@ otel_traces_export:
 otel_metrics_export:
   endpoint: http://envoy:4317
   protocol: grpc
+  interval: 2s
