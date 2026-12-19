@@ -435,6 +435,13 @@ start_obi() {
       open_ports="8081,3001"
       discovery_extra=$'  skip_go_specific_tracers: true'
       ;;
+    combined-d-e)
+      open_ports="8081,3001"
+      discovery_extra=$'  skip_go_specific_tracers: true'
+      ebpf_extra=$'  wakeup_len: 500\n  batch_length: 100\n  stats_wakeup_data_bytes: 16384\n  high_request_volume: true'
+      traces_extra=$'  sampler:\n    name: parentbased_traceidratio\n    arg: "0.05"'
+      metrics_interval="2s"
+      ;;
   esac
 
   if [[ "${diag_pprof}" == "true" ]]; then

@@ -30,6 +30,7 @@ on:
           - scoped-ports
           - upstream-tuned
           - skip-go-tracers
+          - combined-d-e
       enable_obi_pprof:
         description: 'Capture separate post-benchmark OBI pprof CPU/heap/goroutine profiles'
         required: false
@@ -85,7 +86,7 @@ jobs:
             exit 1
           fi
           case "${INPUT_OBI_PROFILE}" in
-            standard-excl-proxies|tuned-wakeup-500|host-network|scoped-ports|upstream-tuned|skip-go-tracers) ;;
+            standard-excl-proxies|tuned-wakeup-500|host-network|scoped-ports|upstream-tuned|skip-go-tracers|combined-d-e) ;;
             *)
               echo "Invalid obi_profile" >&2
               exit 1
