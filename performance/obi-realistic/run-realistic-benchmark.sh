@@ -321,7 +321,10 @@ public class RealisticBenchApplication {
 }
 EOF
 
-  docker run --rm -v "${OUT_DIR}/app-src:/app" -w /app "${MAVEN_IMAGE}" mvn -q -DskipTests package >/dev/null
+  docker run --rm -v "${OUT_DIR}/app-src:/app" -w /app "${MAVEN_IMAGE}" mvn -B -DskipTests package > "${OUT_DIR}/maven-build.log" 2>&1 || {
+    cat "${OUT_DIR}/maven-build.log" >&2
+    exit 1
+  }
 
   docker run -d --name pt-rbench-app --network pt-rbench-net -p 127.0.0.1:18080:8080 \
     -e OTEL_SERVICE_NAME=pulsetrace-realistic-app \
