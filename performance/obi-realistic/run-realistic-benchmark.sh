@@ -382,7 +382,7 @@ EOF
     "${OBI_IMAGE}" -config /etc/obi/config.yaml >/dev/null
   sleep 5
   docker logs pt-rbench-obi > "${OUT_DIR}/${profile}_iter-${iter}_obi.log" 2>&1 || true
-  bpftool prog show -j > "${OUT_DIR}/${profile}_iter-${iter}_bpftool_progs.json" 2>/dev/null || echo "[]" > "${OUT_DIR}/${profile}_iter-${iter}_bpftool_progs.json"
+  sudo -n bpftool prog show -j > "${OUT_DIR}/${profile}_iter-${iter}_bpftool_progs.json" 2>/dev/null || echo "[]" > "${OUT_DIR}/${profile}_iter-${iter}_bpftool_progs.json"
 }
 
 stop_obi_profile() {
@@ -486,13 +486,18 @@ PY
 
 run_tail_sampling_probe() {
   local profile="$1"
-  : > "${OUT_DIR}/otelcol-out/telemetry.json"
+  local prev_lines=0
+  if [[ -f "${OUT_DIR}/otelcol-out/telemetry.json" ]]; then
+    prev_lines="$(wc -l < "${OUT_DIR}/otelcol-out/telemetry.json" | tr -d ' ')"
+  fi
   start_obi_profile "${profile}" "tailprobe"
   for _ in $(seq 1 20); do curl -s "http://127.0.0.1:18080/api/orders/error" >/dev/null || true; done
   for _ in $(seq 1 10); do curl -s "http://127.0.0.1:18080/api/orders/slow" >/dev/null || true; done
   for _ in $(seq 1 100); do curl -s "http://127.0.0.1:18080/api/orders?customer=cust-1" >/dev/null || true; done
   sleep 8
-  cp "${OUT_DIR}/otelcol-out/telemetry.json" "${OUT_DIR}/${profile}_tail_telemetry.json"
+  if [[ -f "${OUT_DIR}/otelcol-out/telemetry.json" ]]; then
+    tail -n "+$((prev_lines + 1))" "${OUT_DIR}/otelcol-out/telemetry.json" > "${OUT_DIR}/${profile}_tail_telemetry.json"
+  fi
   stop_obi_profile
 }
 
