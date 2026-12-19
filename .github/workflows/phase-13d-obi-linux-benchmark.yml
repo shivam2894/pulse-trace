@@ -27,6 +27,14 @@ on:
           - standard-excl-proxies
           - tuned-wakeup-500
           - host-network
+          - scoped-ports
+          - upstream-tuned
+          - skip-go-tracers
+      enable_obi_pprof:
+        description: 'Capture separate post-benchmark OBI pprof CPU/heap/goroutine profiles'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -77,7 +85,7 @@ jobs:
             exit 1
           fi
           case "${INPUT_OBI_PROFILE}" in
-            standard-excl-proxies|tuned-wakeup-500|host-network) ;;
+            standard-excl-proxies|tuned-wakeup-500|host-network|scoped-ports|upstream-tuned|skip-go-tracers) ;;
             *)
               echo "Invalid obi_profile" >&2
               exit 1
@@ -90,6 +98,7 @@ jobs:
           BENCH_REQUEST_COUNT: ${{ inputs.request_count }}
           BENCH_CONCURRENCY: ${{ inputs.concurrency }}
           BENCH_OBI_PROFILE: ${{ inputs.obi_profile }}
+          BENCH_ENABLE_OBI_PPROF: ${{ inputs.enable_obi_pprof }}
           BENCH_OUT_DIR: ${{ runner.temp }}/phase-13d-obi-benchmark
         run: |
           chmod +x performance/obi/run-linux-benchmark.sh

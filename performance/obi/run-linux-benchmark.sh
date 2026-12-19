@@ -16,6 +16,7 @@ MIN_SAMPLES_PER_ITERATION="${BENCH_MIN_SAMPLES:-5}"
 MIN_DURATION_SEC="${BENCH_MIN_DURATION_SEC:-2.0}"
 COOLDOWN_SEC="${BENCH_COOLDOWN_SEC:-12}"
 ENABLE_PERF="${BENCH_ENABLE_PERF:-true}"
+ENABLE_OBI_PPROF="${BENCH_ENABLE_OBI_PPROF:-false}"
 OUT_DIR="${BENCH_OUT_DIR:-/tmp/phase-13d-obi-benchmark}"
 
 OBI_IMAGE="otel/ebpf-instrument:v1.0.0@sha256:a68d70e934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02"
@@ -398,6 +399,7 @@ PY
 
 start_obi() {
   local iter="$1"
+  local diag_pprof="${2:-false}"
   docker pull "${OBI_IMAGE}" >/dev/null
   docker inspect --format 'Image={{.RepoTags}} Digest={{.RepoDigests}}' "${OBI_IMAGE}" > "${OUT_DIR}/obi-image.txt"
 
@@ -408,18 +410,48 @@ start_obi() {
     net_args=(--network host)
   fi
 
+  local open_ports="1-65535"
+  local discovery_extra=""
   local ebpf_extra=""
-  if [[ "${OBI_PROFILE}" == "tuned-wakeup-500" ]]; then
-    ebpf_extra=$'  wakeup_len: 500\n  batch_length: 100'
+  local traces_extra=""
+  local metrics_interval="2s"
+  local pprof_extra=""
+  local pprof_port_args=()
+
+  case "${OBI_PROFILE}" in
+    tuned-wakeup-500)
+      ebpf_extra=$'  wakeup_len: 500\n  batch_length: 100'
+      ;;
+    scoped-ports)
+      open_ports="8081,3001"
+      ;;
+    upstream-tuned)
+      open_ports="8081,3001"
+      ebpf_extra=$'  wakeup_len: 500\n  batch_length: 100\n  stats_wakeup_data_bytes: 16384\n  high_request_volume: true'
+      traces_extra=$'  sampler:\n    name: parentbased_traceidratio\n    arg: "0.05"'
+      metrics_interval="15s"
+      ;;
+    skip-go-tracers)
+      open_ports="8081,3001"
+      discovery_extra=$'  skip_go_specific_tracers: true'
+      ;;
+  esac
+
+  if [[ "${diag_pprof}" == "true" ]]; then
+    pprof_extra=$'\nprofile_port: 6060'
+    if [[ "${OBI_PROFILE}" != "host-network" ]]; then
+      pprof_port_args=(-p 127.0.0.1:16060:6060)
+    fi
   fi
 
   cat <<EOF > "${OUT_DIR}/obi-bench-config.yaml"
 discovery:
   exclude_otel_instrumented_services: true
+${discovery_extra}
   exclude_instrument:
     - exe_path: "{*/otelcol,*/otelcol-contrib,*/envoy,*/pyroscope,*/dockerd,*/docker-proxy,*/containerd}"
   instrument:
-    - open_ports: "1-65535"
+    - open_ports: "${open_ports}"
 
 ebpf:
   track_request_headers: false
@@ -428,11 +460,13 @@ ${ebpf_extra}
 otel_traces_export:
   endpoint: ${endpoint}
   protocol: grpc
+${traces_extra}
 
 otel_metrics_export:
   endpoint: ${endpoint}
   protocol: grpc
-  interval: 2s
+  interval: ${metrics_interval}
+${pprof_extra}
 EOF
 
   if ! docker run --rm "${net_args[@]}" alpine:3.20 sh -c \
@@ -467,6 +501,7 @@ EOF
     --cap-add=NET_RAW \
     --cap-add=CHECKPOINT_RESTORE \
     "${net_args[@]}" \
+    "${pprof_port_args[@]}" \
     -v "${OUT_DIR}/obi-bench-config.yaml:/etc/obi/config.yaml:ro" \
     -v /sys/kernel/btf/vmlinux:/sys/kernel/btf/vmlinux:ro \
     -v /sys/fs/bpf:/sys/fs/bpf \
@@ -853,8 +888,62 @@ done
 sleep 3
 docker logs pt-bench-otelcol > "${OUT_DIR}/otelcol-delivery.log" 2>&1 || true
 
+run_optional_obi_pprof() {
+  local pprof_status="${OUT_DIR}/obi-pprof-status.json"
+  if [[ "${ENABLE_OBI_PPROF}" != "true" ]]; then
+    python3 -c "import json; json.dump({'enabled': False, 'captured': False, 'reason': 'Disabled via BENCH_ENABLE_OBI_PPROF'}, open('${pprof_status}', 'w'), indent=2)"
+    return 0
+  fi
+
+  local pprof_port=16060
+  if [[ "${OBI_PROFILE}" == "host-network" ]]; then
+    pprof_port=6060
+  fi
+
+  if ! start_obi "pprof" "true"; then
+    python3 -c "import json; json.dump({'enabled': True, 'captured': False, 'reason': 'Failed to start OBI with profile_port=6060'}, open('${pprof_status}', 'w'), indent=2)"
+    return 0
+  fi
+
+  python3 - <<'PY' &
+import time, urllib.request
+t_end = time.time() + 8.0
+while time.time() < t_end:
+    try:
+        urllib.request.urlopen("http://127.0.0.1:18081/api/work", timeout=2).read()
+    except Exception:
+        pass
+PY
+  local load_pid=$!
+
+  local cap_ok="false" err_msg=""
+  if curl -fsS --max-time 15 "http://127.0.0.1:${pprof_port}/debug/pprof/profile?seconds=5" -o "${OUT_DIR}/obi_cpu.pprof" \
+    && curl -fsS --max-time 5 "http://127.0.0.1:${pprof_port}/debug/pprof/heap" -o "${OUT_DIR}/obi_heap.pprof" \
+    && curl -fsS --max-time 5 "http://127.0.0.1:${pprof_port}/debug/pprof/goroutine?debug=1" -o "${OUT_DIR}/obi_goroutine.txt"; then
+    cap_ok="true"
+    docker run --rm -v "${OUT_DIR}:/p:ro" "${GO_IMAGE}" go tool pprof -top -nodecount=25 /p/obi_cpu.pprof > "${OUT_DIR}/obi_pprof_cpu_top.txt" 2>&1 || true
+    docker run --rm -v "${OUT_DIR}:/p:ro" "${GO_IMAGE}" go tool pprof -top -alloc_space -nodecount=20 /p/obi_heap.pprof > "${OUT_DIR}/obi_pprof_heap_top.txt" 2>&1 || true
+  else
+    err_msg="Failed to fetch /debug/pprof endpoints on 127.0.0.1:${pprof_port}"
+  fi
+  wait "${load_pid}" 2>/dev/null || true
+  stop_obi "pprof"
+
+  python3 - "${pprof_status}" "${pprof_port}" "${cap_ok}" "${err_msg}" <<'PY'
+import json, sys
+out_p, port, cap_ok, err_msg = sys.argv[1:5]
+json.dump({
+    "enabled": True,
+    "bind": f"127.0.0.1:{port}",
+    "captured": (cap_ok == "true"),
+    "reason": err_msg or None,
+}, open(out_p, "w"), indent=2)
+PY
+}
+
 echo "=== [4/5] Optional Diagnostic Native Linux Profiling ==="
 run_optional_perf_profiling || true
+run_optional_obi_pprof || true
 
 echo "=== [5/5] Structured Telemetry Verification & Overhead Assessment ==="
 set +e
