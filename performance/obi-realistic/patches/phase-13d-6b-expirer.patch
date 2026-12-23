@@ -1,0 +1,293 @@
+diff --git a/pkg/export/expire/expiry_map.go b/pkg/export/expire/expiry_map.go
+index 3ddcf036..5c31abf7 100644
+--- a/pkg/export/expire/expiry_map.go
++++ b/pkg/export/expire/expiry_map.go
+@@ -6,6 +6,7 @@ package expire // import "go.opentelemetry.io/obi/pkg/export/expire"
+ import (
+ 	"strconv"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ )
+ 
+@@ -13,7 +14,6 @@ type Clock func() time.Time
+ 
+ // ExpiryMap stores elements in a synchronized map, and removes them if they haven't been
+ // accessed/updated for a given time period
+-// TODO: optimize to minimize memory generation
+ type ExpiryMap[T any] struct {
+ 	clock   Clock
+ 	mt      sync.RWMutex
+@@ -22,9 +22,9 @@ type ExpiryMap[T any] struct {
+ }
+ 
+ type entry[T any] struct {
+-	lastAccess  time.Time
+-	labelValues []string
+-	val         T
++	lastAccessNano atomic.Int64
++	labelValues    []string
++	val            T
+ }
+ 
+ // NewExpiryMap creates an expiry map given a Clock implementation and a TTL.
+@@ -44,25 +44,79 @@ func NewExpiryMap[T any](clock Clock, ttl time.Duration) *ExpiryMap[T] {
+ // label values is accessed for the first time, a new instance is created.
+ // If not, a cached copy is returned and the "last access" cache time is updated.
+ func (ex *ExpiryMap[T]) GetOrCreate(lbls []string, instancer func() T) T {
+-	now := ex.clock()
++	nowNano := ex.clock().UnixNano()
+ 
+ 	h := LabelsKey(lbls)
+ 	ex.mt.RLock()
+ 	e, ok := ex.entries[h]
+-	ex.mt.RUnlock()
+ 	if ok {
+-		ex.mt.Lock()
+-		e.lastAccess = now
++		e.lastAccessNano.Store(nowNano)
++		val := e.val
++		ex.mt.RUnlock()
++		return val
++	}
++	ex.mt.RUnlock()
++
++	ex.mt.Lock()
++	if e, ok = ex.entries[h]; ok {
++		e.lastAccessNano.Store(nowNano)
++		val := e.val
+ 		ex.mt.Unlock()
+-		return e.val
++		return val
++	}
++	instance := instancer()
++	ne := &entry[T]{
++		labelValues: lbls,
++		val:         instance,
+ 	}
++	ne.lastAccessNano.Store(nowNano)
++	ex.entries[h] = ne
++	ex.mt.Unlock()
++	return instance
++}
++
++// GetByEncodedKey looks up an entry using a pre-encoded LabelsKey byte slice
++// without allocating a string key or acquiring a write lock on hit.
++func (ex *ExpiryMap[T]) GetByEncodedKey(encodedKey []byte) (T, bool) {
++	nowNano := ex.clock().UnixNano()
++	ex.mt.RLock()
++	e, ok := ex.entries[string(encodedKey)]
++	if ok {
++		e.lastAccessNano.Store(nowNano)
++		val := e.val
++		ex.mt.RUnlock()
++		return val, true
++	}
++	ex.mt.RUnlock()
++	var zero T
++	return zero, false
++}
++
++// GetOrCreateByEncodedKey looks up an entry by pre-encoded LabelsKey bytes and
++// only invokes lblsFn and instancer on a cache miss.
++func (ex *ExpiryMap[T]) GetOrCreateByEncodedKey(encodedKey []byte, lblsFn func() []string, instancer func() T) T {
++	if val, ok := ex.GetByEncodedKey(encodedKey); ok {
++		return val
++	}
++
++	nowNano := ex.clock().UnixNano()
++	h := string(encodedKey)
++
+ 	ex.mt.Lock()
++	if e, ok := ex.entries[h]; ok {
++		e.lastAccessNano.Store(nowNano)
++		val := e.val
++		ex.mt.Unlock()
++		return val
++	}
++	lbls := lblsFn()
+ 	instance := instancer()
+-	ex.entries[h] = &entry[T]{
++	ne := &entry[T]{
+ 		labelValues: lbls,
+-		lastAccess:  now,
+ 		val:         instance,
+ 	}
++	ne.lastAccessNano.Store(nowNano)
++	ex.entries[h] = ne
+ 	ex.mt.Unlock()
+ 	return instance
+ }
+@@ -89,20 +143,27 @@ func (ex *ExpiryMap[T]) DeleteExpired() []T {
+ 		return nil
+ 	}
+ 
++	ttlNano := ex.ttl.Nanoseconds()
+ 	var delKeys []string
+-	var delEntries []T
+ 	ex.mt.RLock()
+-	now := ex.clock()
++	nowNano := ex.clock().UnixNano()
+ 	for k, e := range ex.entries {
+-		if now.Sub(e.lastAccess) > ex.ttl {
++		if nowNano-e.lastAccessNano.Load() > ttlNano {
+ 			delKeys = append(delKeys, k)
+-			delEntries = append(delEntries, e.val)
+ 		}
+ 	}
+ 	ex.mt.RUnlock()
++	if len(delKeys) == 0 {
++		return nil
++	}
++
++	var delEntries []T
+ 	ex.mt.Lock()
+ 	for _, k := range delKeys {
+-		delete(ex.entries, k)
++		if e, ok := ex.entries[k]; ok && nowNano-e.lastAccessNano.Load() > ttlNano {
++			delEntries = append(delEntries, e.val)
++			delete(ex.entries, k)
++		}
+ 	}
+ 	ex.mt.Unlock()
+ 	return delEntries
+diff --git a/pkg/export/otel/expirer.go b/pkg/export/otel/expirer.go
+index 8478b91b..b765c1a4 100644
+--- a/pkg/export/otel/expirer.go
++++ b/pkg/export/otel/expirer.go
+@@ -7,6 +7,8 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"log/slog"
++	"strconv"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"go.opentelemetry.io/otel/attribute"
+@@ -39,9 +41,9 @@ type Expirer[Record any, Metric removableMetric[ValType], ValType any] struct {
+ 	entries *expire.ExpiryMap[attribute.Set]
+ 	log     *slog.Logger
+ 
+-	clock          expire.Clock
+-	lastExpiration time.Time
+-	ttl            time.Duration
++	clock              expire.Clock
++	lastExpirationNano atomic.Int64
++	ttl                time.Duration
+ }
+ 
+ // NewExpirer creates an expirer that wraps data points of a given type. Its labeled instances are dropped
+@@ -59,15 +61,15 @@ func NewExpirer[Record any, Metric removableMetric[ValType], ValType any](
+ 	ttl time.Duration,
+ ) *Expirer[Record, Metric, ValType] {
+ 	exp := Expirer[Record, Metric, ValType]{
+-		ctx:            ctx,
+-		metric:         metric,
+-		attrs:          attrs,
+-		entries:        expire.NewExpiryMap[attribute.Set](clock, ttl),
+-		log:            plog().With("type", fmt.Sprintf("%T", metric)),
+-		clock:          clock,
+-		lastExpiration: clock(),
+-		ttl:            ttl,
++		ctx:     ctx,
++		metric:  metric,
++		attrs:   attrs,
++		entries: expire.NewExpiryMap[attribute.Set](clock, ttl),
++		log:     plog().With("type", fmt.Sprintf("%T", metric)),
++		clock:   clock,
++		ttl:     ttl,
+ 	}
++	exp.lastExpirationNano.Store(clock().UnixNano())
+ 	return &exp
+ }
+ 
+@@ -78,16 +80,80 @@ func NewExpirer[Record any, Metric removableMetric[ValType], ValType any](
+ func (ex *Expirer[Record, Metric, ValType]) ForRecord(r Record, extraAttrs ...attribute.KeyValue) (Metric, attribute.Set) {
+ 	// to save resources, metrics expiration is triggered each TTL. This means that an expired
+ 	// metric might stay visible after 2*TTL time after not being updated
+-	now := ex.clock()
+-	if now.Sub(ex.lastExpiration) >= ex.ttl {
+-		ex.removeOutdated(ex.ctx)
+-		ex.lastExpiration = now
++	if ex.ttl > 0 {
++		nowNano := ex.clock().UnixNano()
++		prev := ex.lastExpirationNano.Load()
++		if nowNano-prev >= ex.ttl.Nanoseconds() && ex.lastExpirationNano.CompareAndSwap(prev, nowNano) {
++			ex.removeOutdated(ex.ctx)
++		}
++	}
++
++	var stackBuf [512]byte
++	encodedKey := ex.encodeRecordKey(stackBuf[:0], r, extraAttrs...)
++	if attrs, ok := ex.entries.GetByEncodedKey(encodedKey); ok {
++		return ex.metric, attrs
++	}
++
++	return ex.metric, ex.entries.GetOrCreateByEncodedKey(
++		encodedKey,
++		func() []string {
++			_, attrValues := ex.recordAttributes(r, extraAttrs...)
++			return attrValues
++		},
++		func() attribute.Set {
++			recordAttrs, attrValues := ex.recordAttributes(r, extraAttrs...)
++			ex.log.Debug("storing new metric label set", "labelValues", attrValues)
++			return recordAttrs
++		},
++	)
++}
++
++func (ex *Expirer[Record, Metric, ValType]) encodeRecordKey(buf []byte, m Record, extraAttrs ...attribute.KeyValue) []byte {
++	for _, attr := range ex.attrs {
++		kv := sanitizeKeyValue(attr.Get(m))
++		if !kv.Valid() {
++			continue
++		}
++		buf = appendEncodedString(buf, string(kv.Key))
++		buf = appendEncodedValue(buf, kv.Value)
++	}
++	for i := range extraAttrs {
++		kv := sanitizeKeyValue(extraAttrs[i])
++		buf = appendEncodedString(buf, string(kv.Key))
++		buf = appendEncodedValue(buf, kv.Value)
++	}
++	return buf
++}
++
++func appendEncodedString(buf []byte, s string) []byte {
++	buf = strconv.AppendInt(buf, int64(len(s)), 10)
++	buf = append(buf, ':')
++	return append(buf, s...)
++}
++
++func appendEncodedValue(buf []byte, v attribute.Value) []byte {
++	var scratch [64]byte
++	switch v.Type() {
++	case attribute.STRING:
++		return appendEncodedString(buf, v.AsString())
++	case attribute.INT64:
++		b := strconv.AppendInt(scratch[:0], v.AsInt64(), 10)
++		buf = strconv.AppendInt(buf, int64(len(b)), 10)
++		buf = append(buf, ':')
++		return append(buf, b...)
++	case attribute.BOOL:
++		if v.AsBool() {
++			return append(buf, "4:true"...)
++		}
++		return append(buf, "5:false"...)
++	case attribute.FLOAT64:
++		b := strconv.AppendFloat(scratch[:0], v.AsFloat64(), 'g', -1, 64)
++		buf = strconv.AppendInt(buf, int64(len(b)), 10)
++		buf = append(buf, ':')
++		return append(buf, b...)
++	default:
++		return appendEncodedString(buf, v.Emit())
+ 	}
+-	recordAttrs, attrValues := ex.recordAttributes(r, extraAttrs...)
+-	return ex.metric, ex.entries.GetOrCreate(attrValues, func() attribute.Set {
+-		ex.log.Debug("storing new metric label set", "labelValues", attrValues)
+-		return recordAttrs
+-	})
+ }
+ 
+ // recordAttributes returns the record's attribute set and the cache key that

@@ -22,9 +22,11 @@ WARMUP_SPREAD_PCT="${BENCH_WARMUP_SPREAD_PCT:-12.0}"
 RUN_CONFIG_VAL="${BENCH_RUN_CONFIG_VALIDATION:-true}"
 RUN_CANONICAL="${BENCH_RUN_CANONICAL:-true}"
 RUN_HIGH_TP="${BENCH_RUN_HIGH_THROUGHPUT:-true}"
+RUN_PATCHED="${BENCH_RUN_PATCHED:-false}"
 ENABLE_OBI_PPROF="${BENCH_ENABLE_OBI_PPROF:-false}"
 
-OBI_IMAGE="otel/ebpf-instrument:v1.0.0@sha256:a68d70e934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02"
+OBI_IMAGE="${BENCH_OBI_IMAGE:-otel/ebpf-instrument:v1.0.0@sha256:a68d70e934260f72540f157ccf4fb4adfa38f11de060d7d905696dad6a3fca02}"
+PATCHED_OBI_IMAGE="${BENCH_PATCHED_OBI_IMAGE:-}"
 OTELCOL_IMAGE="otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0"
 PG_IMAGE="postgres:16-alpine"
 MAVEN_IMAGE="maven:3.9-eclipse-temurin-21-alpine"
@@ -366,6 +368,7 @@ start_obi_profile() {
   local profile="$1"
   local iter="$2"
   local cfg_file="${OUT_DIR}/obi-${profile}.yaml"
+  local img="${OBI_IMAGE}"
 
   case "${profile}" in
     pre-promotion)
@@ -390,6 +393,10 @@ EOF
     canonical)
       sed 's|http://envoy:4317|http://pt-rbench-otelcol:4317|g' "${REPO_ROOT}/infra/obi/obi-config.yaml" > "${cfg_file}"
       ;;
+    canonical-patched)
+      sed 's|http://envoy:4317|http://pt-rbench-otelcol:4317|g' "${REPO_ROOT}/infra/obi/obi-config.yaml" > "${cfg_file}"
+      img="${PATCHED_OBI_IMAGE}"
+      ;;
     high-throughput)
       sed 's|http://envoy:4317|http://pt-rbench-otelcol:4317|g' "${REPO_ROOT}/infra/obi/obi-config.high-throughput.yaml" > "${cfg_file}"
       ;;
@@ -404,7 +411,7 @@ EOF
     -v "${cfg_file}:/etc/obi/config.yaml:ro" \
     -v /sys/kernel/btf/vmlinux:/sys/kernel/btf/vmlinux:ro \
     -v /sys/fs/bpf:/sys/fs/bpf -v /sys/kernel/debug:/sys/kernel/debug --tmpfs /tmp \
-    "${OBI_IMAGE}" -config /etc/obi/config.yaml >/dev/null
+    "${img}" -config /etc/obi/config.yaml >/dev/null
   sleep 5
   docker logs pt-rbench-obi > "${OUT_DIR}/${profile}_iter-${iter}_obi.log" 2>&1 || true
   sudo -n bpftool prog show -j > "${OUT_DIR}/${profile}_iter-${iter}_bpftool_progs.json" 2>/dev/null || echo "[]" > "${OUT_DIR}/${profile}_iter-${iter}_bpftool_progs.json"
@@ -639,6 +646,7 @@ echo "=== [4/6] Interleaved Paired Realistic Benchmark (${ITERATIONS} blocks) ==
 OBI_PROFILES=("pre-promotion")
 if [[ "${RUN_CANONICAL}" == "true" ]]; then OBI_PROFILES+=("canonical"); fi
 if [[ "${RUN_HIGH_TP}" == "true" ]]; then OBI_PROFILES+=("high-throughput"); fi
+if [[ "${RUN_PATCHED}" == "true" ]]; then OBI_PROFILES+=("canonical-patched"); fi
 
 PYTHONPATH="${SCRIPT_DIR}" python3 - "${OUT_DIR}" "${ITERATIONS}" "${OBI_PROFILES[*]}" <<'PY'
 import json, os, sys, realistic_bench_lib
@@ -661,6 +669,7 @@ done < <(python3 -c "import json; [print(f\"{x['profile']}|{x['iteration']}|{str
 echo "=== [5/6] Tail-Sampling & Independent RED Metrics Probes ==="
 if [[ "${RUN_CANONICAL}" == "true" ]]; then run_tail_sampling_probe "canonical"; fi
 if [[ "${RUN_HIGH_TP}" == "true" ]]; then run_tail_sampling_probe "high-throughput"; fi
+if [[ "${RUN_PATCHED}" == "true" ]]; then run_tail_sampling_probe "canonical-patched"; fi
 
 echo "=== [6/6] Paired Statistical Assessment & Evidence Gates ==="
 PYTHONPATH="${SCRIPT_DIR}" python3 - "${OUT_DIR}" "${ITERATIONS}" "${OBI_PROFILES[*]}" <<'PY'
@@ -681,7 +690,7 @@ paired = realistic_bench_lib.compute_paired_overhead(measurements, profs, min_va
 open(os.path.join(out_dir, "paired-results.json"), "w").write(json.dumps(paired, indent=2))
 
 tail_res, red_res = {}, {}
-for p in ("canonical", "high-throughput"):
+for p in ("canonical", "high-throughput", "canonical-patched"):
     tf = os.path.join(out_dir, f"{p}_tail_telemetry.json")
     if os.path.exists(tf):
         tail_res[p] = realistic_bench_lib.validate_tail_sampling_telemetry(tf, is_head_sampled=(p == "high-throughput"))

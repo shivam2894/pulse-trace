@@ -1,0 +1,119 @@
+name: Phase 13D-6C — Expirer Optimization Build & Native Linux Validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      bench_request_count:
+        description: 'Requests per measured iteration (>= 15000 recommended for >=5 cgroup samples)'
+        required: false
+        default: '15000'
+        type: string
+      bench_iterations:
+        description: 'Number of paired interleaved blocks'
+        required: false
+        default: '5'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase-13d-6c-expirer-validation
+  cancel-in-progress: false
+
+jobs:
+  expirer-build-and-validate:
+    name: Build Patched OBI v1.0.0 & Paired Linux Benchmark (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout PulseTrace repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Ensure bpftool & Go are ready
+        run: |
+          if ! command -v bpftool >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -qq bpftool || true
+          fi
+          uname -a
+          docker --version
+          go version || true
+
+      - name: Checkout OBI v1.0.0 & Verify/Apply Phase 13D-6B Patch
+        env:
+          EXPECTED_OBI_REV: d23be0d6b709c7e7047067c7e32c2500deee51dd
+          EXPECTED_PATCH_SHA256: ae11e78d4ee24ce46bd13428fc69fb83f67df18bff9d4c12e6641066ae2bd85a
+        run: |
+          mkdir -p "${{ runner.temp }}/obi-src"
+          git clone --filter=blob:none https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation.git "${{ runner.temp }}/obi-src"
+          cd "${{ runner.temp }}/obi-src"
+          git checkout "${EXPECTED_OBI_REV}"
+          test "$(git rev-parse HEAD)" = "${EXPECTED_OBI_REV}"
+
+          ACTUAL_SHA=$(sha256sum "${GITHUB_WORKSPACE}/performance/obi-realistic/patches/phase-13d-6b-expirer.patch" | awk '{print $1}')
+          echo "Patch SHA256: ${ACTUAL_SHA}"
+          test "${ACTUAL_SHA}" = "${EXPECTED_PATCH_SHA256}"
+
+          git apply --check "${GITHUB_WORKSPACE}/performance/obi-realistic/patches/phase-13d-6b-expirer.patch"
+          git apply "${GITHUB_WORKSPACE}/performance/obi-realistic/patches/phase-13d-6b-expirer.patch"
+          git apply --check "${GITHUB_WORKSPACE}/performance/obi-realistic/patches/phase-13d-6b-expirer-tests.patch"
+          git apply "${GITHUB_WORKSPACE}/performance/obi-realistic/patches/phase-13d-6b-expirer-tests.patch"
+          git diff --stat
+
+      - name: Generate BPF Code & Run Full Linux Go + Race Tests
+        env:
+          OUT_DIR: ${{ runner.temp }}/phase-13d-6c-validation
+        run: |
+          mkdir -p "${OUT_DIR}"
+          cd "${{ runner.temp }}/obi-src"
+          make docker-generate 2>&1 | tee "${OUT_DIR}/bpf-generate.log"
+
+          # Run Go unit + race tests on Linux with generated BPF types
+          docker run --rm -v "${{ runner.temp }}/obi-src:/src" -w /src \
+            ghcr.io/open-telemetry/obi-generator:0.2.17 \
+            bash -c 'go test -race -v ./pkg/export/expire/... && go test -race -v -run "TestExpir|TestNetMetricsExpiration|TestAppMetricsExpiration" ./pkg/export/otel/... && go build ./cmd/obi' \
+            2>&1 | tee "${OUT_DIR}/go-tests.log"
+
+      - name: Build Patched OBI Development Image (Isolated Local Tag)
+        env:
+          OUT_DIR: ${{ runner.temp }}/phase-13d-6c-validation
+          DEV_IMAGE: pulsetrace/obi-dev:13d6b-ae11e78d
+        run: |
+          cd "${{ runner.temp }}/obi-src"
+          docker build --build-arg TARGETARCH=amd64 \
+            --build-arg RELEASE_VERSION=v1.0.0-13d6b \
+            --build-arg RELEASE_REVISION=d23be0d6b709c7e7047067c7e32c2500deee51dd-ae11e78d \
+            -t "${DEV_IMAGE}" . 2>&1 | tee "${OUT_DIR}/docker-build.log"
+          docker inspect --format 'Id={{.Id}} Tags={{.RepoTags}}' "${DEV_IMAGE}" | tee "${OUT_DIR}/dev-image.txt"
+
+      - name: Run PulseTrace Benchmark Unit Tests
+        run: |
+          python3 -m unittest performance/obi-realistic/test_realistic_bench_lib.py -v
+          python3 -m unittest infra/obi/test_obi_configs.py -v
+          python3 -m unittest performance/obi/test_benchmark_math.py -v
+
+      - name: Execute Paired Control vs Patched Realistic Benchmark
+        env:
+          BENCH_ITERATIONS: ${{ inputs.bench_iterations }}
+          BENCH_REQUEST_COUNT: ${{ inputs.bench_request_count }}
+          BENCH_RUN_CONFIG_VALIDATION: 'false'
+          BENCH_RUN_CANONICAL: 'true'
+          BENCH_RUN_HIGH_THROUGHPUT: 'false'
+          BENCH_RUN_PATCHED: 'true'
+          BENCH_PATCHED_OBI_IMAGE: pulsetrace/obi-dev:13d6b-ae11e78d
+          BENCH_OUT_DIR: ${{ runner.temp }}/phase-13d-6c-validation
+        run: |
+          chmod +x performance/obi-realistic/run-realistic-benchmark.sh
+          ./performance/obi-realistic/run-realistic-benchmark.sh
+
+      - name: Upload Phase 13D-6C Artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: phase-13d-6c-expirer-validation
+          path: ${{ runner.temp }}/phase-13d-6c-validation/
+          retention-days: 30
