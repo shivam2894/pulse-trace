@@ -61,6 +61,7 @@ export const UPlotTimeSeriesChart: React.FC<UPlotTimeSeriesChartProps> = ({
         {
           stroke: axisStroke,
           grid: { stroke: gridStroke },
+          size: unit ? 64 : 52,
           values: (_u, vals) => vals.map((v) => (unit ? `${v}${unit}` : `${v}`)),
         },
       ],
@@ -107,7 +108,7 @@ export const UPlotTimeSeriesChart: React.FC<UPlotTimeSeriesChartProps> = ({
 
   if (timestamps.length === 0) {
     return (
-      <div style={{ padding: '12px 0' }}>
+      <div className="pt-chart-surface" style={{ padding: '12px 14px' }}>
         <Typography.Text strong>{title}</Typography.Text>
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No time-series points" />
       </div>
@@ -115,8 +116,11 @@ export const UPlotTimeSeriesChart: React.FC<UPlotTimeSeriesChartProps> = ({
   }
 
   return (
-    <div data-testid={`uplot-chart-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}>
-      <Typography.Text strong style={{ display: 'block', marginBottom: 4 }}>
+    <div
+      className="pt-chart-surface"
+      data-testid={`uplot-chart-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+    >
+      <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
         {title}
       </Typography.Text>
       <div ref={containerRef} style={{ width: '100%' }} />

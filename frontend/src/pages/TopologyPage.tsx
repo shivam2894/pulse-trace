@@ -7,6 +7,7 @@ import {
   Col,
   Descriptions,
   Empty,
+  Input,
   Row,
   Segmented,
   Select,
@@ -20,12 +21,16 @@ import {
 import {
   ApartmentOutlined,
   BranchesOutlined,
+  CompressOutlined,
   ExpandOutlined,
   ReloadOutlined,
+  SearchOutlined,
   WarningOutlined,
+  ZoomInOutlined,
+  ZoomOutOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   apiClient,
   ApiErrorPayload,
@@ -36,17 +41,10 @@ import {
 import { PageHeader } from '../components/PageHeader';
 import { MetricCard } from '../components/MetricCard';
 import { StatusBadge, StatusKind } from '../components/StatusBadge';
+import { useGlobalContext } from '../context/GlobalContext';
 import { useTheme } from '../theme/ThemeProvider';
 
 type TimeRangeKey = '15m' | '1h' | '6h' | '24h' | '7d';
-
-const RANGE_MS: Record<TimeRangeKey, number> = {
-  '15m': 15 * 60 * 1000,
-  '1h': 60 * 60 * 1000,
-  '6h': 6 * 60 * 60 * 1000,
-  '24h': 24 * 60 * 60 * 1000,
-  '7d': 7 * 24 * 60 * 60 * 1000,
-};
 
 const HEALTH_COLOR: Record<string, string> = {
   HEALTHY: '#10b981',
@@ -57,16 +55,19 @@ const HEALTH_COLOR: Record<string, string> = {
 
 export const TopologyPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
+  const { timeRange, setTimeRange, fromIso, toIso, environment: globalEnv, setEnvironment: setGlobalEnv } =
+    useGlobalContext();
 
-  const [range, setRange] = useState<TimeRangeKey>('24h');
-  const [environment, setEnvironment] = useState<string | undefined>();
-  const [focusService, setFocusService] = useState<string | undefined>();
+  const [focusService, setFocusService] = useState<string | undefined>(
+    () => searchParams.get('focusService') || undefined,
+  );
+  const [nodeSearch, setNodeSearch] = useState('');
   const [depth, setDepth] = useState<number>(0);
   const [dependencyType, setDependencyType] = useState<string | undefined>();
   const [healthStatus, setHealthStatus] = useState<string | undefined>();
-  const [refreshTick, setRefreshTick] = useState(0);
 
   const [selectedNode, setSelectedNode] = useState<TopologyNodeItem | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<TopologyEdgeItem | null>(null);
@@ -74,13 +75,10 @@ export const TopologyPage: React.FC = () => {
   const cyContainerRef = useRef<HTMLDivElement | null>(null);
   const cyRef = useRef<Core | null>(null);
 
-  const timeWindow = useMemo(() => {
-    const now = Date.now();
-    return {
-      from: new Date(now - RANGE_MS[range]).toISOString(),
-      to: new Date(now).toISOString(),
-    };
-  }, [range, refreshTick]);
+  const range: TimeRangeKey = (['15m', '1h', '6h', '24h', '7d'].includes(timeRange)
+    ? timeRange
+    : '24h') as TimeRangeKey;
+  const environment = globalEnv || undefined;
 
   const { data: environments = [] } = useQuery({
     queryKey: ['environments'],
@@ -101,8 +99,9 @@ export const TopologyPage: React.FC = () => {
       depth,
       dependencyType,
       healthStatus,
-      timeWindow.from,
-      timeWindow.to,
+      timeRange,
+      fromIso,
+      toIso,
     ],
     queryFn: () =>
       apiClient.fetchTopology({
@@ -111,13 +110,31 @@ export const TopologyPage: React.FC = () => {
         depth,
         dependencyType,
         healthStatus,
-        from: timeWindow.from,
-        to: timeWindow.to,
+        from: fromIso,
+        to: toIso,
       }),
   });
 
-  const nodes = useMemo(() => graph?.nodes ?? [], [graph?.nodes]);
-  const edges = useMemo(() => graph?.edges ?? [], [graph?.edges]);
+  const allNodes = useMemo(() => graph?.nodes ?? [], [graph?.nodes]);
+  const allEdges = useMemo(() => graph?.edges ?? [], [graph?.edges]);
+
+  const { nodes, edges } = useMemo(() => {
+    const q = nodeSearch.trim().toLowerCase();
+    if (!q) return { nodes: allNodes, edges: allEdges };
+    const matchingIds = new Set(
+      allNodes.filter((n) => n.label.toLowerCase().includes(q) || n.id.toLowerCase().includes(q)).map((n) => n.id),
+    );
+    const filteredEdges = allEdges.filter((e) => matchingIds.has(e.source) || matchingIds.has(e.target));
+    const connectedIds = new Set(matchingIds);
+    for (const e of filteredEdges) {
+      connectedIds.add(e.source);
+      connectedIds.add(e.target);
+    }
+    return {
+      nodes: allNodes.filter((n) => connectedIds.has(n.id)),
+      edges: filteredEdges,
+    };
+  }, [allNodes, allEdges, nodeSearch]);
 
   const traceQueryParams = useMemo(() => {
     if (selectedEdge) {
@@ -134,14 +151,14 @@ export const TopologyPage: React.FC = () => {
   }, [selectedNode, selectedEdge]);
 
   const { data: relatedTraces = [], isLoading: tracesLoading } = useQuery({
-    queryKey: ['topology', 'traces', traceQueryParams, timeWindow.from, timeWindow.to],
+    queryKey: ['topology', 'traces', traceQueryParams, fromIso, toIso],
     queryFn: () =>
       apiClient.fetchTopologyTraces({
         source: traceQueryParams?.source,
         target: traceQueryParams?.target,
         environment: traceQueryParams?.environment,
-        from: timeWindow.from,
-        to: timeWindow.to,
+        from: fromIso,
+        to: toIso,
         limit: 8,
       }),
     enabled: Boolean(traceQueryParams),
@@ -289,7 +306,17 @@ export const TopologyPage: React.FC = () => {
             <Segmented<TimeRangeKey>
               options={['15m', '1h', '6h', '24h', '7d']}
               value={range}
-              onChange={setRange}
+              onChange={(v) => setTimeRange(v)}
+            />
+            <Button
+              icon={<ZoomInOutlined />}
+              aria-label="Zoom in"
+              onClick={() => cyRef.current?.zoom((cyRef.current?.zoom() ?? 1) * 1.2)}
+            />
+            <Button
+              icon={<ZoomOutOutlined />}
+              aria-label="Zoom out"
+              onClick={() => cyRef.current?.zoom((cyRef.current?.zoom() ?? 1) * 0.82)}
             />
             <Button
               icon={<ExpandOutlined />}
@@ -298,11 +325,19 @@ export const TopologyPage: React.FC = () => {
               Fit Graph
             </Button>
             <Button
+              icon={<CompressOutlined />}
+              onClick={() => {
+                cyRef.current?.reset();
+                cyRef.current?.fit(undefined, 28);
+              }}
+            >
+              Reset View
+            </Button>
+            <Button
               icon={<ReloadOutlined />}
               loading={isFetching}
               onClick={() => {
-                setRefreshTick((t) => t + 1);
-                refetch();
+                void refetch();
               }}
             >
               Refresh
@@ -311,12 +346,20 @@ export const TopologyPage: React.FC = () => {
         }
         filters={
           <>
+            <Input
+              allowClear
+              placeholder="Search node"
+              prefix={<SearchOutlined />}
+              style={{ width: 170 }}
+              value={nodeSearch}
+              onChange={(e) => setNodeSearch(e.target.value)}
+            />
             <Select
               allowClear
               placeholder="All environments"
               style={{ width: 160 }}
               value={environment}
-              onChange={setEnvironment}
+              onChange={(val) => setGlobalEnv(val ?? '')}
               options={environments.map((e) => ({ label: e.name, value: e.name }))}
             />
             <Select
@@ -326,7 +369,7 @@ export const TopologyPage: React.FC = () => {
               style={{ width: 200 }}
               value={focusService}
               onChange={setFocusService}
-              options={nodes
+              options={allNodes
                 .filter((n) => n.nodeType === 'SERVICE')
                 .map((n) => ({ label: n.label, value: n.id }))}
             />
@@ -438,9 +481,10 @@ export const TopologyPage: React.FC = () => {
                     justifyContent: 'center',
                     background: 'var(--pt-bg-subtle)',
                     borderRadius: 8,
+                    padding: 16,
                   }}
                 >
-                  <Empty description="No topology nodes or edges discovered for the selected window." />
+                  <Empty description="Topology Data Unavailable — No topology nodes or edges discovered for the selected window." />
                 </div>
               )}
             </div>
@@ -477,7 +521,19 @@ export const TopologyPage: React.FC = () => {
                   <Descriptions.Item label="P95 / Avg">{selectedNode.p95LatencyMs.toFixed(2)} ms / {selectedNode.avgLatencyMs.toFixed(2)} ms</Descriptions.Item>
                   <Descriptions.Item label="Error Rate">{selectedNode.errorRate.toFixed(2)}% ({selectedNode.errorCount} err)</Descriptions.Item>
                 </Descriptions>
-                <Typography.Text strong>Outgoing Dependencies ({edges.filter((e) => e.source === selectedNode.id).length})</Typography.Text>
+                <Typography.Text strong>
+                  Incoming Dependencies ({edges.filter((e) => e.target === selectedNode.id).length})
+                </Typography.Text>
+                <Space wrap>
+                  {edges.filter((e) => e.target === selectedNode.id).map((e) => (
+                    <Button key={e.id} size="small" onClick={() => { setSelectedEdge(e); setSelectedNode(null); }}>
+                      {e.source} →
+                    </Button>
+                  ))}
+                </Space>
+                <Typography.Text strong>
+                  Outgoing Dependencies ({edges.filter((e) => e.source === selectedNode.id).length})
+                </Typography.Text>
                 <Space wrap>
                   {edges.filter((e) => e.source === selectedNode.id).map((e) => (
                     <Button key={e.id} size="small" onClick={() => { setSelectedEdge(e); setSelectedNode(null); }}>
@@ -485,6 +541,30 @@ export const TopologyPage: React.FC = () => {
                     </Button>
                   ))}
                 </Space>
+                {selectedNode.nodeType === 'SERVICE' && (
+                  <Space wrap>
+                    <Button
+                      type="primary"
+                      size="small"
+                      onClick={() =>
+                        navigate(
+                          `/services/${encodeURIComponent(selectedNode.id)}?env=${encodeURIComponent(selectedNode.environment)}`,
+                        )
+                      }
+                    >
+                      Open Service Detail
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        setFocusService(selectedNode.id);
+                        setDepth(1);
+                      }}
+                    >
+                      Focus 1-Hop
+                    </Button>
+                  </Space>
+                )}
               </Space>
             ) : selectedEdge ? (
               <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -538,6 +618,65 @@ export const TopologyPage: React.FC = () => {
           </Card>
         </Col>
       </Row>
+
+      <Card size="small" title={`Dependencies Table (${edges.length})`}>
+        <Table<TopologyEdgeItem>
+          size="small"
+          rowKey="id"
+          pagination={{ pageSize: 10, showSizeChanger: false }}
+          dataSource={edges}
+          scroll={{ x: 'max-content' }}
+          locale={{ emptyText: 'No dependency edges recorded.' }}
+          columns={[
+            {
+              title: 'Source',
+              dataIndex: 'source',
+              render: (src: string) => (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: 0 }}
+                  onClick={() => {
+                    setSelectedNode(nodes.find((n) => n.id === src) ?? null);
+                    setSelectedEdge(null);
+                  }}
+                >
+                  {src}
+                </Button>
+              ),
+            },
+            {
+              title: 'Target',
+              dataIndex: 'target',
+              render: (tgt: string, row) =>
+                row.dependencyType === 'SERVICE' ? (
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0 }}
+                    onClick={() => navigate(`/services/${encodeURIComponent(tgt)}`)}
+                  >
+                    {tgt}
+                  </Button>
+                ) : (
+                  <Typography.Text className="pt-mono" style={{ fontSize: 12 }}>
+                    {tgt}
+                  </Typography.Text>
+                ),
+            },
+            { title: 'Type', dataIndex: 'dependencyType', render: (t: string) => <Tag>{t}</Tag> },
+            { title: 'Protocol', dataIndex: 'protocol', render: (p: string) => p || '—' },
+            { title: 'RPM', dataIndex: 'rpm', align: 'right', render: (v: number) => v.toFixed(2) },
+            { title: 'P95 Latency', dataIndex: 'p95LatencyMs', align: 'right', render: (v: number) => `${v.toFixed(1)} ms` },
+            { title: 'Error %', dataIndex: 'errorRate', align: 'right', render: (v: number) => `${v.toFixed(2)}%` },
+            {
+              title: 'Health',
+              dataIndex: 'health',
+              render: (h: string) => <StatusBadge status={h as StatusKind} />,
+            },
+          ]}
+        />
+      </Card>
     </Space>
   );
 };

@@ -17,6 +17,7 @@ import {
   Typography,
 } from 'antd';
 import {
+  ApartmentOutlined,
   AppstoreOutlined,
   ClockCircleOutlined,
   ReloadOutlined,
@@ -30,16 +31,11 @@ import { apiClient, ApiErrorPayload, ServiceSummaryItem } from '../api/client';
 import { UPlotTimeSeriesChart } from '../components/UPlotTimeSeriesChart';
 import { PageHeader } from '../components/PageHeader';
 import { MetricCard } from '../components/MetricCard';
+import { StatusBadge } from '../components/StatusBadge';
+import { useGlobalContext } from '../context/GlobalContext';
+import { classifyServiceHealth, ServiceHealthLevel } from '../utils/serviceHealth';
 
 type TimeRangeKey = '15m' | '1h' | '6h' | '24h' | '7d';
-
-const RANGE_MS: Record<TimeRangeKey, number> = {
-  '15m': 15 * 60 * 1000,
-  '1h': 60 * 60 * 1000,
-  '6h': 6 * 60 * 60 * 1000,
-  '24h': 24 * 60 * 60 * 1000,
-  '7d': 7 * 24 * 60 * 60 * 1000,
-};
 
 const ThroughputSparkline: React.FC<{ series: number[] }> = ({ series }) => {
   if (!series || series.length === 0) {
@@ -112,20 +108,17 @@ const DeltaBadge: React.FC<{
 
 export const ServicesPage: React.FC = () => {
   const navigate = useNavigate();
-  const [range, setRange] = useState<TimeRangeKey>('24h');
-  const [environment, setEnvironment] = useState<string | undefined>();
+  const { timeRange, setTimeRange, fromIso, toIso, environment: globalEnv, setEnvironment: setGlobalEnv } =
+    useGlobalContext();
   const [search, setSearch] = useState('');
+  const [healthFilter, setHealthFilter] = useState<ServiceHealthLevel | undefined>();
   const [compareDayBefore, setCompareDayBefore] = useState(true);
   const [chartService, setChartService] = useState<string | undefined>();
-  const [refreshTick, setRefreshTick] = useState(0);
 
-  const timeWindow = useMemo(() => {
-    const now = Date.now();
-    return {
-      from: new Date(now - RANGE_MS[range]).toISOString(),
-      to: new Date(now).toISOString(),
-    };
-  }, [range, refreshTick]);
+  const range: TimeRangeKey = (['15m', '1h', '6h', '24h', '7d'].includes(timeRange)
+    ? timeRange
+    : '24h') as TimeRangeKey;
+  const environment = globalEnv || undefined;
 
   const { data: environments = [] } = useQuery({
     queryKey: ['environments'],
@@ -139,25 +132,25 @@ export const ServicesPage: React.FC = () => {
     error,
     refetch,
   } = useQuery({
-    queryKey: ['telemetry', 'services', environment, search, compareDayBefore, timeWindow.from, timeWindow.to],
+    queryKey: ['telemetry', 'services', environment, search, compareDayBefore, timeRange, fromIso, toIso],
     queryFn: () =>
       apiClient.fetchTelemetryServices({
         environment,
         search: search.trim() || undefined,
-        from: timeWindow.from,
-        to: timeWindow.to,
+        from: fromIso,
+        to: toIso,
         compareDayBefore,
       }),
   });
 
   const { data: timeSeries, isLoading: tsLoading } = useQuery({
-    queryKey: ['telemetry', 'services', 'timeseries', chartService, environment, compareDayBefore, timeWindow.from, timeWindow.to],
+    queryKey: ['telemetry', 'services', 'timeseries', chartService, environment, compareDayBefore, timeRange, fromIso, toIso],
     queryFn: () =>
       apiClient.fetchTelemetryServiceTimeSeries({
         service: chartService,
         environment,
-        from: timeWindow.from,
-        to: timeWindow.to,
+        from: fromIso,
+        to: toIso,
         compareDayBefore,
       }),
   });
@@ -167,12 +160,36 @@ export const ServicesPage: React.FC = () => {
     queryFn: () => apiClient.listDeployments({ serviceName: chartService, environment, limit: 8 }),
   });
 
+  const filteredServices = useMemo(() => {
+    const base = healthFilter
+      ? services.filter((s) => classifyServiceHealth(s).level === healthFilter)
+      : services;
+    return [...base].sort((a, b) => {
+      const rank = { CRITICAL: 0, DEGRADED: 1, NO_DATA: 2, HEALTHY: 3 };
+      const ra = rank[classifyServiceHealth(a).level];
+      const rb = rank[classifyServiceHealth(b).level];
+      if (ra !== rb) return ra - rb;
+      return b.errorRate - a.errorRate;
+    });
+  }, [services, healthFilter]);
+
   const totals = useMemo(() => {
     const reqs = services.reduce((sum, s) => sum + s.requestCount, 0);
     const errs = services.reduce((sum, s) => sum + s.errorCount, 0);
     const maxP95 = services.length > 0 ? Math.max(...services.map((s) => s.p95LatencyMs)) : null;
     const errRate = reqs > 0 ? (errs * 100) / reqs : null;
-    return { reqs, errs, maxP95, errRate };
+    let healthy = 0;
+    let degraded = 0;
+    let critical = 0;
+    let noData = 0;
+    for (const s of services) {
+      const lvl = classifyServiceHealth(s).level;
+      if (lvl === 'HEALTHY') healthy += 1;
+      else if (lvl === 'DEGRADED') degraded += 1;
+      else if (lvl === 'CRITICAL') critical += 1;
+      else noData += 1;
+    }
+    return { reqs, errs, maxP95, errRate, healthy, degraded, critical, noData };
   }, [services]);
 
   const chartData = useMemo(() => {
@@ -198,13 +215,21 @@ export const ServicesPage: React.FC = () => {
           style={{ padding: 0, fontWeight: 600 }}
           onClick={() =>
             navigate(
-              `/traces?service=${encodeURIComponent(serviceName)}&environment=${encodeURIComponent(record.environment)}`
+              `/services/${encodeURIComponent(serviceName)}?env=${encodeURIComponent(record.environment)}`
             )
           }
         >
           {serviceName}
         </Button>
       ),
+    },
+    {
+      title: 'Health',
+      key: 'health',
+      render: (_: unknown, record: ServiceSummaryItem) => {
+        const meta = classifyServiceHealth(record);
+        return <StatusBadge status={meta.statusKind} label={meta.label} />;
+      },
     },
     {
       title: 'Environment',
@@ -303,6 +328,12 @@ export const ServicesPage: React.FC = () => {
         <Space size={6}>
           <Button
             size="small"
+            icon={<ApartmentOutlined />}
+            aria-label={`Topology for ${record.serviceName}`}
+            onClick={() => navigate(`/topology?focusService=${encodeURIComponent(record.serviceName)}`)}
+          />
+          <Button
+            size="small"
             onClick={() =>
               navigate(
                 `/traces?service=${encodeURIComponent(record.serviceName)}&environment=${encodeURIComponent(record.environment)}`
@@ -352,14 +383,13 @@ export const ServicesPage: React.FC = () => {
             <Segmented<TimeRangeKey>
               options={['15m', '1h', '6h', '24h', '7d']}
               value={range}
-              onChange={(v) => setRange(v)}
+              onChange={(v) => setTimeRange(v)}
             />
             <Button
               icon={<ReloadOutlined />}
               loading={isFetching}
               onClick={() => {
-                setRefreshTick((t) => t + 1);
-                refetch();
+                void refetch();
               }}
             >
               Refresh
@@ -381,8 +411,22 @@ export const ServicesPage: React.FC = () => {
               placeholder="All environments"
               style={{ width: 170 }}
               value={environment}
-              onChange={setEnvironment}
+              onChange={(val) => setGlobalEnv(val ?? '')}
               options={environments.map((e) => ({ label: e.name, value: e.name }))}
+            />
+            <Select<ServiceHealthLevel>
+              allowClear
+              placeholder="All health states"
+              aria-label="Filter by health status"
+              style={{ width: 165 }}
+              value={healthFilter}
+              onChange={setHealthFilter}
+              options={[
+                { label: 'Healthy', value: 'HEALTHY' },
+                { label: 'Degraded', value: 'DEGRADED' },
+                { label: 'Critical', value: 'CRITICAL' },
+                { label: 'No Data', value: 'NO_DATA' },
+              ]}
             />
             <Space size={6}>
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
@@ -403,8 +447,9 @@ export const ServicesPage: React.FC = () => {
           <MetricCard
             label="Monitored Services"
             value={services.length}
-            tone="accent"
+            tone={totals.critical > 0 ? 'danger' : totals.degraded > 0 ? 'warning' : 'accent'}
             prefix={<AppstoreOutlined />}
+            subtext={`${totals.healthy} healthy · ${totals.degraded} degraded · ${totals.critical} critical · ${totals.noData} no data`}
           />
         </Col>
         <Col xs={12} md={6}>
@@ -523,7 +568,7 @@ export const ServicesPage: React.FC = () => {
         <Table<ServiceSummaryItem>
           rowKey={(r) => `${r.serviceName}:${r.environment}`}
           loading={isLoading}
-          dataSource={services}
+          dataSource={filteredServices}
           columns={columns}
           scroll={{ x: 'max-content' }}
           pagination={{ pageSize: 20, showSizeChanger: false }}

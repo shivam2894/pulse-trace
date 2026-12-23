@@ -1,10 +1,17 @@
 import React from 'react';
-import { Space, Typography } from 'antd';
+import { Breadcrumb, Space, Typography } from 'antd';
+import { Link } from 'react-router-dom';
+
+interface BreadcrumbEntry {
+  label: string;
+  to?: string;
+}
 
 interface PageHeaderProps {
   title: string;
   subtitle?: React.ReactNode;
   badge?: React.ReactNode;
+  breadcrumbs?: BreadcrumbEntry[];
   actions?: React.ReactNode;
   filters?: React.ReactNode;
 }
@@ -13,6 +20,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   title,
   subtitle,
   badge,
+  breadcrumbs,
   actions,
   filters,
 }) => {
@@ -26,6 +34,14 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         boxShadow: 'var(--pt-shadow-sm)',
       }}
     >
+      {breadcrumbs && breadcrumbs.length > 0 && (
+        <Breadcrumb
+          style={{ marginBottom: 6, fontSize: 12 }}
+          items={breadcrumbs.map((b) => ({
+            title: b.to ? <Link to={b.to}>{b.label}</Link> : b.label,
+          }))}
+        />
+      )}
       <div
         style={{
           display: 'flex',

@@ -14,6 +14,7 @@ interface MetricCardProps {
   prefix?: React.ReactNode;
   subtext?: React.ReactNode;
   tone?: MetricTone;
+  loading?: boolean;
 }
 
 const TONE_SPOTLIGHT: Record<MetricTone, string> = {
@@ -40,12 +41,13 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   prefix,
   subtext,
   tone = 'neutral',
+  loading = false,
 }) => {
   const { resolvedTheme } = useTheme();
 
   return (
     <SpotlightCard
-      className="pt-metric-card"
+      className={`pt-metric-card pt-metric-tone-${tone}`}
       theme={resolvedTheme}
       spotlightColor={TONE_SPOTLIGHT[tone]}
       intensity={resolvedTheme === 'dark' ? 0.16 : 0.08}
@@ -67,39 +69,48 @@ export const MetricCard: React.FC<MetricCardProps> = ({
         {prefix && <span style={{ color: TONE_VALUE_COLOR[tone], fontSize: 14 }}>{prefix}</span>}
       </div>
 
-      <div
-        className="pt-num"
-        style={{
-          fontSize: 26,
-          fontWeight: 700,
-          lineHeight: 1.2,
-          color: TONE_VALUE_COLOR[tone],
-        }}
-      >
-        {value === null ? (
-          '—'
-        ) : (
-          <>
-            <CountUp
-              to={value}
-              decimals={decimals}
-              duration={0.55}
-              separator=","
-              trigger="load"
-            />
-            {suffix && (
-              <span style={{ fontSize: 14, fontWeight: 500, marginLeft: 3, color: 'var(--pt-text-secondary)' }}>
-                {suffix}
-              </span>
-            )}
-          </>
-        )}
-      </div>
-
-      {subtext && (
-        <div style={{ marginTop: 6, fontSize: 12, color: 'var(--pt-text-muted)' }}>
-          {subtext}
+      {loading ? (
+        <div role="status" aria-label={`Loading ${label}`}>
+          <div className="pt-skeleton-line" style={{ width: '46%', height: 28, marginBottom: subtext ? 8 : 0 }} />
+          {subtext && <div className="pt-skeleton-line" style={{ width: '64%', height: 12 }} />}
         </div>
+      ) : (
+        <>
+          <div
+            className="pt-num"
+            style={{
+              fontSize: 26,
+              fontWeight: 700,
+              lineHeight: 1.2,
+              color: TONE_VALUE_COLOR[tone],
+            }}
+          >
+            {value === null ? (
+              '—'
+            ) : (
+              <>
+                <CountUp
+                  to={value}
+                  decimals={decimals}
+                  duration={0.55}
+                  separator=","
+                  trigger="load"
+                />
+                {suffix && (
+                  <span style={{ fontSize: 14, fontWeight: 500, marginLeft: 3, color: 'var(--pt-text-secondary)' }}>
+                    {suffix}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+
+          {subtext && (
+            <div style={{ marginTop: 6, fontSize: 12, color: 'var(--pt-text-muted)' }}>
+              {subtext}
+            </div>
+          )}
+        </>
       )}
     </SpotlightCard>
   );

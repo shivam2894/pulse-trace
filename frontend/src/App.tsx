@@ -10,6 +10,11 @@ import { ApplicationDetailPage } from './pages/ApplicationDetailPage';
 import { ServicesPage } from './pages/ServicesPage';
 import { ThemeProvider } from './theme/ThemeProvider';
 
+const OverviewPage = lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const ServiceDetailPage = lazy(() =>
+  import('./pages/ServiceDetailPage').then((m) => ({ default: m.ServiceDetailPage })),
+);
+
 const TopologyPage = lazy(() => import('./pages/TopologyPage').then((m) => ({ default: m.TopologyPage })));
 const TracesPage = lazy(() => import('./pages/TracesPage').then((m) => ({ default: m.TracesPage })));
 const ErrorsPage = lazy(() => import('./pages/ErrorsPage').then((m) => ({ default: m.ErrorsPage })));
@@ -116,7 +121,10 @@ export const AppRoutes: React.FC = () => {
           }
         >
           <Routes>
+            <Route path="/" element={<OverviewPage permissions={session.permissions} />} />
+            <Route path="/overview" element={<OverviewPage permissions={session.permissions} />} />
             <Route path="/services" element={<ServicesPage />} />
+            <Route path="/services/:serviceName" element={<ServiceDetailPage />} />
             <Route path="/topology" element={<TopologyPage />} />
             <Route path="/traces" element={<TracesPage />} />
             <Route path="/errors" element={<ErrorsPage />} />

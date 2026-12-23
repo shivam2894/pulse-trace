@@ -2,6 +2,15 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { ConfigProvider, theme as antdTheme } from 'antd';
 import { MotionConfig } from 'motion/react';
 
+export const CHART_PALETTE = [
+  '#6366f1',
+  '#06b6d4',
+  '#10b981',
+  '#f59e0b',
+  '#ec4899',
+  '#8b5cf6',
+] as const;
+
 export type ThemePreference = 'dark' | 'light' | 'system';
 export type ResolvedTheme = 'dark' | 'light';
 
@@ -89,6 +98,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         colorError: '#ef4444',
         fontFamily: "var(--pt-font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif)",
         fontFamilyCode: "var(--pt-font-mono, 'JetBrains Mono', monospace)",
+        fontSize: 13,
         borderRadius: 8,
         colorBgBase: isDark ? '#0b0e14' : '#f5f7fb',
         colorBgContainer: isDark ? '#121722' : '#ffffff',
@@ -110,6 +120,13 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         Table: {
           headerBg: isDark ? '#181f2e' : '#f1f5f9',
           rowHoverBg: isDark ? '#1e273a' : '#f8fafc',
+        },
+        Drawer: {
+          colorBgElevated: isDark ? '#121722' : '#ffffff',
+        },
+        Modal: {
+          contentBg: isDark ? '#121722' : '#ffffff',
+          headerBg: isDark ? '#121722' : '#ffffff',
         },
       },
     };

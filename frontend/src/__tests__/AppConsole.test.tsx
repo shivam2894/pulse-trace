@@ -75,9 +75,9 @@ describe('PulseTrace Frontend Console (M5)', () => {
 
     await waitFor(() => expect(screen.getByText('Orders API')).toBeInTheDocument());
     expect(screen.getByText('Service Inventory')).toBeInTheDocument();
-    expect(screen.getByText('Trace Investigation')).toBeInTheDocument();
-    expect(screen.getByText('Error Investigation')).toBeInTheDocument();
-    expect(screen.getByText('JVM & Pool Diagnostics')).toBeInTheDocument();
+    expect(screen.getByText('Traces')).toBeInTheDocument();
+    expect(screen.getByText('Errors')).toBeInTheDocument();
+    expect(screen.getByText('JVM & Runtime')).toBeInTheDocument();
     expect(screen.getByText('Signed in as admin')).toBeInTheDocument();
   });
 

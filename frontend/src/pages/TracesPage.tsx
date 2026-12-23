@@ -4,8 +4,6 @@ import {
   Button,
   Card,
   Col,
-  Collapse,
-  Descriptions,
   Drawer,
   Empty,
   Input,
@@ -14,114 +12,80 @@ import {
   Segmented,
   Select,
   Space,
-  Spin,
-  Table,
+  Tabs,
   Tag,
   Typography,
 } from 'antd';
-import { ArrowLeftOutlined, FileTextOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  ApartmentOutlined,
+  ArrowLeftOutlined,
+  ClearOutlined,
+  ClockCircleOutlined,
+  FileTextOutlined,
+  NodeIndexOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  WarningOutlined,
+} from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { apiClient, ApiErrorPayload, SpanItem, TraceSummaryItem } from '../api/client';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { apiClient, ApiErrorPayload, TraceSummaryItem } from '../api/client';
 import { PageHeader } from '../components/PageHeader';
+import { MetricCard } from '../components/MetricCard';
+import { StatusBadge } from '../components/StatusBadge';
+import { TelemetrySkeleton } from '../components/TelemetrySkeleton';
+import { VirtualizedTable, VirtualTableColumn } from '../components/VirtualizedTable';
+import { TraceWaterfall } from '../components/traces/TraceWaterfall';
+import { SpanInspector } from '../components/traces/SpanInspector';
+import { TraceLogsPanel } from '../components/traces/TraceLogsPanel';
+import { TraceProfilingPanel } from '../components/traces/TraceProfilingPanel';
+import { useGlobalContext } from '../context/GlobalContext';
+import { buildSpanHierarchy, formatDurationMs } from '../utils/traceUtils';
 
 type TimeRangeKey = '15m' | '1h' | '6h' | '24h' | '7d';
+type TraceSortKey = 'startTime' | 'durationMs' | 'spanCount' | 'errorCount';
 
-const RANGE_MS: Record<TimeRangeKey, number> = {
-  '15m': 15 * 60 * 1000,
-  '1h': 60 * 60 * 1000,
-  '6h': 6 * 60 * 60 * 1000,
-  '24h': 24 * 60 * 60 * 1000,
-  '7d': 7 * 24 * 60 * 60 * 1000,
-};
-
-const SERVICE_PALETTE = ['#1677ff', '#13c2c2', '#722ed1', '#eb2f96', '#52c41a', '#fa8c16'];
-
-function serviceColor(serviceName: string, isError: boolean): string {
-  if (isError) return '#cf1322';
-  let hash = 0;
-  for (let i = 0; i < serviceName.length; i += 1) {
-    hash = (hash * 31 + serviceName.charCodeAt(i)) | 0;
-  }
-  return SERVICE_PALETTE[Math.abs(hash) % SERVICE_PALETTE.length];
-}
-
-interface PositionedSpan {
-  span: SpanItem;
-  depth: number;
-}
-
-function buildSpanTree(spans: SpanItem[]): PositionedSpan[] {
-  const byId = new Map<string, SpanItem>();
-  spans.forEach((s) => byId.set(s.spanId, s));
-
-  const children = new Map<string, SpanItem[]>();
-  const roots: SpanItem[] = [];
-
-  spans.forEach((s) => {
-    if (!s.parentSpanId || !byId.has(s.parentSpanId)) {
-      roots.push(s);
-    } else {
-      const list = children.get(s.parentSpanId) ?? [];
-      list.push(s);
-      children.set(s.parentSpanId, list);
-    }
-  });
-
-  const byOffset = (a: SpanItem, b: SpanItem) => a.offsetMs - b.offsetMs;
-  roots.sort(byOffset);
-  children.forEach((list) => list.sort(byOffset));
-
-  const ordered: PositionedSpan[] = [];
-  const visit = (node: SpanItem, depth: number) => {
-    ordered.push({ span: node, depth });
-    const kids = children.get(node.spanId) ?? [];
-    kids.forEach((k) => visit(k, depth + 1));
-  };
-  roots.forEach((r) => visit(r, 0));
-  return ordered;
-}
-
-function filterAttributeKeys(attrs: Record<string, string>, prefixes: string[]): Array<[string, string]> {
-  return Object.entries(attrs)
-    .filter(([k]) => prefixes.some((p) => k.startsWith(p)))
-    .sort(([a], [b]) => a.localeCompare(b));
-}
+const PAGE_LIMIT = 50;
 
 export const TracesPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    timeRange,
+    setTimeRange,
+    fromIso,
+    toIso,
+    environment: globalEnv,
+    setEnvironment: setGlobalEnv,
+  } = useGlobalContext();
 
   const [serviceFilter, setServiceFilter] = useState<string>(searchParams.get('service') ?? '');
-  const [envFilter, setEnvFilter] = useState<string | undefined>(searchParams.get('environment') || undefined);
   const [statusFilter, setStatusFilter] = useState<string | undefined>(undefined);
   const [minDurationMs, setMinDurationMs] = useState<number | undefined>(undefined);
   const [searchText, setSearchText] = useState<string>('');
-  const [range, setRange] = useState<TimeRangeKey>('24h');
-  const [refreshTick, setRefreshTick] = useState(0);
+  const [sortBy, setSortBy] = useState<TraceSortKey>('startTime');
+  const [offset, setOffset] = useState<number>(0);
 
   const selectedTraceId = searchParams.get('traceId');
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [traceLogsOpen, setTraceLogsOpen] = useState(false);
+  const [detailTab, setDetailTab] = useState<string>('summary');
+
+  const range: TimeRangeKey = (['15m', '1h', '6h', '24h', '7d'].includes(timeRange)
+    ? timeRange
+    : '24h') as TimeRangeKey;
+  const envFilter = searchParams.get('environment') || globalEnv || undefined;
 
   useEffect(() => {
     const svc = searchParams.get('service');
     if (svc !== null) {
       setServiceFilter(svc);
     }
-    const env = searchParams.get('environment');
-    if (env) {
-      setEnvFilter(env);
-    }
   }, [searchParams]);
 
-  const timeWindow = useMemo(() => {
-    const now = Date.now();
-    return {
-      from: new Date(now - RANGE_MS[range]).toISOString(),
-      to: new Date(now).toISOString(),
-    };
-  }, [range, refreshTick]);
+  useEffect(() => {
+    setOffset(0);
+  }, [serviceFilter, envFilter, statusFilter, minDurationMs, searchText, timeRange, fromIso, toIso]);
 
   const { data: environments = [] } = useQuery({
     queryKey: ['environments'],
@@ -143,8 +107,10 @@ export const TracesPage: React.FC = () => {
       statusFilter,
       minDurationMs,
       searchText,
-      timeWindow.from,
-      timeWindow.to,
+      timeRange,
+      fromIso,
+      toIso,
+      offset,
     ],
     queryFn: () =>
       apiClient.fetchTelemetryTraces({
@@ -153,10 +119,10 @@ export const TracesPage: React.FC = () => {
         status: statusFilter,
         minDurationMs,
         search: searchText.trim() || undefined,
-        from: timeWindow.from,
-        to: timeWindow.to,
-        limit: 50,
-        offset: 0,
+        from: fromIso,
+        to: toIso,
+        limit: PAGE_LIMIT,
+        offset,
       }),
     enabled: !selectedTraceId,
   });
@@ -175,12 +141,12 @@ export const TracesPage: React.FC = () => {
   const traceLogsQuery = useQuery({
     queryKey: ['logs', 'byTrace', selectedTraceId],
     queryFn: () => apiClient.getLogsByTrace(selectedTraceId!, 100),
-    enabled: Boolean(selectedTraceId) && traceLogsOpen,
+    enabled: Boolean(selectedTraceId) && (traceLogsOpen || detailTab === 'logs'),
   });
 
   const positionedSpans = useMemo(
-    () => (traceDetail ? buildSpanTree(traceDetail.spans) : []),
-    [traceDetail]
+    () => (traceDetail ? buildSpanHierarchy(traceDetail.spans) : []),
+    [traceDetail],
   );
 
   useEffect(() => {
@@ -196,28 +162,10 @@ export const TracesPage: React.FC = () => {
 
   const selectedSpan = useMemo(
     () => positionedSpans.find((p) => p.span.spanId === selectedSpanId)?.span ?? null,
-    [positionedSpans, selectedSpanId]
+    [positionedSpans, selectedSpanId],
   );
 
-  const maxDepth = useMemo(
-    () => positionedSpans.reduce((max, p) => Math.max(max, p.depth), 0),
-    [positionedSpans]
-  );
-
-  const openTrace = (traceId: string) => {
-    const next = new URLSearchParams(searchParams);
-    next.set('traceId', traceId);
-    setSearchParams(next);
-  };
-
-  const closeTrace = () => {
-    const next = new URLSearchParams(searchParams);
-    next.delete('traceId');
-    setSearchParams(next);
-    setSelectedSpanId(null);
-  };
-
-  const { data: traceProfile, isLoading: traceProfileLoading } = useQuery({
+  const traceProfileQuery = useQuery({
     queryKey: ['profiling', 'trace-correlation', selectedTraceId, selectedSpan?.spanId, selectedSpan?.serviceName],
     queryFn: () => {
       const traceStartMs = traceDetail?.startTime ? Date.parse(traceDetail.startTime) : Date.now();
@@ -236,48 +184,132 @@ export const TracesPage: React.FC = () => {
     enabled: Boolean(selectedTraceId && selectedSpan?.serviceName),
   });
 
-  if (selectedTraceId) {
-    const totalMs = Math.max(traceDetail?.totalDurationMs ?? 0, 0.01);
-    const httpAttrs = selectedSpan
-      ? filterAttributeKeys(selectedSpan.spanAttributes, ['http.', 'url.', 'server.', 'client.'])
-      : [];
-    const dbAttrs = selectedSpan
-      ? filterAttributeKeys(selectedSpan.spanAttributes, ['db.'])
-      : [];
-    const identityAttrs = selectedSpan
-      ? filterAttributeKeys(selectedSpan.resourceAttributes, ['pulsetrace.'])
-      : [];
+  const openTrace = (traceId: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('traceId', traceId);
+    setSearchParams(next);
+  };
 
+  const closeTrace = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('traceId');
+    setSearchParams(next);
+    setSelectedSpanId(null);
+    setTraceLogsOpen(false);
+  };
+
+  const sortedTraces = useMemo(() => {
+    const items = [...(traceSearch?.items ?? [])];
+    items.sort((a, b) => {
+      if (sortBy === 'durationMs') return b.durationMs - a.durationMs;
+      if (sortBy === 'spanCount') return b.spanCount - a.spanCount;
+      if (sortBy === 'errorCount') return b.errorCount - a.errorCount;
+      return Date.parse(b.startTime) - Date.parse(a.startTime);
+    });
+    return items;
+  }, [traceSearch?.items, sortBy]);
+
+  const pageSummary = useMemo(() => {
+    if (sortedTraces.length === 0) {
+      return { total: 0, errorTraces: 0, maxDuration: null as number | null, totalSpans: 0 };
+    }
+    let errorTraces = 0;
+    let maxDuration = 0;
+    let totalSpans = 0;
+    for (const t of sortedTraces) {
+      if (t.errorCount > 0) errorTraces += 1;
+      if (t.durationMs > maxDuration) maxDuration = t.durationMs;
+      totalSpans += t.spanCount;
+    }
+    return { total: sortedTraces.length, errorTraces, maxDuration, totalSpans };
+  }, [sortedTraces]);
+
+  const participatingServices = useMemo(() => {
+    if (!traceDetail) return [];
+    return Array.from(new Set(traceDetail.spans.map((s) => s.serviceName)));
+  }, [traceDetail]);
+
+  if (selectedTraceId) {
     return (
       <Space direction="vertical" size={16} style={{ width: '100%' }}>
-        <Card>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-            <Space>
+        <PageHeader
+          title={traceDetail ? `${traceDetail.rootServiceName} — ${traceDetail.rootSpanName}` : 'Trace Detail'}
+          subtitle="Distributed span waterfall, span inspector, and correlated logs & profiling evidence"
+          breadcrumbs={[
+            { label: 'Investigate', to: '/traces' },
+            { label: 'Traces', to: '/traces' },
+            { label: selectedTraceId.slice(0, 14) },
+          ]}
+          badge={
+            traceDetail ? (
+              <Space wrap size={6}>
+                <StatusBadge
+                  status={traceDetail.errorCount > 0 ? 'ERROR' : 'HEALTHY'}
+                  label={traceDetail.errorCount > 0 ? `${traceDetail.errorCount} Errors` : 'OK'}
+                />
+                <Tag color="blue">{traceDetail.spanCount} spans</Tag>
+                <Tag className="pt-num">{formatDurationMs(traceDetail.totalDurationMs)}</Tag>
+              </Space>
+            ) : undefined
+          }
+          actions={
+            <Space wrap size={8}>
               <Button icon={<ArrowLeftOutlined />} onClick={closeTrace}>
                 Back to Traces
               </Button>
-              <div>
-                <Typography.Title level={4} style={{ margin: 0 }}>
-                  {traceDetail ? `${traceDetail.rootServiceName} — ${traceDetail.rootSpanName}` : 'Trace Detail'}
-                </Typography.Title>
-                <Typography.Text code>{selectedTraceId}</Typography.Text>
-              </div>
+              {traceDetail && (
+                <>
+                  <Button icon={<FileTextOutlined />} onClick={() => setTraceLogsOpen(true)}>
+                    View Logs for Trace
+                  </Button>
+                  <Button
+                    icon={<ApartmentOutlined />}
+                    onClick={() =>
+                      navigate(`/topology?focusService=${encodeURIComponent(traceDetail.rootServiceName)}`)
+                    }
+                  >
+                    Topology
+                  </Button>
+                  <Button
+                    onClick={() =>
+                      navigate(`/services/${encodeURIComponent(traceDetail.rootServiceName)}`)
+                    }
+                  >
+                    Service Detail
+                  </Button>
+                </>
+              )}
             </Space>
-            {traceDetail && (
-              <Space wrap>
-                <Tag color="blue">{traceDetail.spanCount} spans</Tag>
-                <Tag color={traceDetail.errorCount > 0 ? 'red' : 'green'}>
-                  {traceDetail.errorCount} errors
-                </Tag>
-                <Tag>{traceDetail.totalDurationMs.toFixed(2)} ms</Tag>
-                <Button icon={<FileTextOutlined />} onClick={() => setTraceLogsOpen(true)}>
-                  View Logs for Trace
-                </Button>
-                <Button onClick={() => navigate('/services')}>Service Inventory</Button>
+          }
+        />
+
+        {traceDetail && (
+          <Card size="small">
+            <Space wrap size={12} style={{ justifyContent: 'space-between', width: '100%' }}>
+              <Space wrap size={8}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Trace ID:
+                </Typography.Text>
+                <Typography.Text code className="pt-mono">
+                  {selectedTraceId}
+                </Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Started: {new Date(traceDetail.startTime).toLocaleString()}
+                </Typography.Text>
               </Space>
-            )}
-          </div>
-        </Card>
+              <Space wrap size={4}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Services ({participatingServices.length}):
+                </Typography.Text>
+                {participatingServices.map((svc) => (
+                  <Link key={svc} to={`/services/${encodeURIComponent(svc)}`}>
+                    <Tag color="geekblue">{svc}</Tag>
+                  </Link>
+                ))}
+              </Space>
+            </Space>
+          </Card>
+        )}
 
         {detailError && (
           <Alert
@@ -286,7 +318,7 @@ export const TracesPage: React.FC = () => {
             message="Failed to load trace details"
             description={(detailError as unknown as ApiErrorPayload).message || 'Unable to fetch trace spans.'}
             action={
-              <Button size="small" onClick={() => refetchDetail()}>
+              <Button size="small" onClick={() => void refetchDetail()}>
                 Retry
               </Button>
             }
@@ -294,574 +326,347 @@ export const TracesPage: React.FC = () => {
         )}
 
         {detailLoading ? (
-          <Card>
-            <div style={{ textAlign: 'center', padding: 48 }}>
-              <Spin size="large" />
-            </div>
-          </Card>
+          <TelemetrySkeleton variant="table" count={6} label="Loading trace waterfall" />
         ) : !traceDetail || traceDetail.spans.length === 0 ? (
           <Card>
             <Empty description="No spans found for this trace ID." />
           </Card>
         ) : (
-          <Row gutter={16} align="top">
-            <Col xs={24} lg={15}>
-              <Space direction="vertical" size={16} style={{ width: '100%' }}>
-                {/* Synchronized Flame Graph */}
-                <Card size="small" title="Flame Graph (Synchronized)">
-                  <div style={{ overflowX: 'auto' }}>
-                    {Array.from({ length: maxDepth + 1 }).map((_, depth) => {
-                      const rowSpans = positionedSpans.filter((p) => p.depth === depth);
-                      return (
-                        <div
-                          key={depth}
-                          style={{
-                            position: 'relative',
-                            height: 26,
-                            marginBottom: 4,
-                            background: 'var(--pt-bg-subtle)',
-                            borderRadius: 4,
-                          }}
-                        >
-                          {rowSpans.map(({ span }) => {
-                            const leftPct = Math.max(0, Math.min(100, (span.offsetMs / totalMs) * 100));
-                            const widthPct = Math.max(1.5, Math.min(100 - leftPct, (span.durationMs / totalMs) * 100));
-                            const isSelected = span.spanId === selectedSpanId;
-                            const isError = span.statusCode === 'Error';
-                            return (
-                              <button
-                                key={span.spanId}
-                                type="button"
-                                data-testid={`flame-span-${span.spanId}`}
-                                onClick={() => setSelectedSpanId(span.spanId)}
-                                title={`${span.serviceName}: ${span.spanName} (${span.durationMs.toFixed(2)} ms)`}
-                                style={{
-                                  position: 'absolute',
-                                  left: `${leftPct}%`,
-                                  width: `${widthPct}%`,
-                                  top: 1,
-                                  height: 24,
-                                  border: isSelected ? '2px solid var(--pt-text-primary)' : '1px solid rgba(255,255,255,0.28)',
-                                  borderRadius: 3,
-                                  background: serviceColor(span.serviceName, isError),
-                                  color: '#fff',
-                                  fontSize: 11,
-                                  padding: '0 4px',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                  cursor: 'pointer',
-                                  textAlign: 'left',
-                                }}
-                              >
-                                {span.spanName}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </Card>
+          <>
+            <Row gutter={[16, 16]} align="top">
+              <Col xs={24} lg={15}>
+                <TraceWaterfall
+                  positionedSpans={positionedSpans}
+                  totalDurationMs={traceDetail.totalDurationMs}
+                  selectedSpanId={selectedSpanId}
+                  onSelectSpan={setSelectedSpanId}
+                />
+              </Col>
 
-                {/* Synchronized Timeline Waterfall */}
-                <Card size="small" title="Span Timeline Waterfall">
-                  <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                    {positionedSpans.map(({ span, depth }) => {
-                      const leftPct = Math.max(0, Math.min(100, (span.offsetMs / totalMs) * 100));
-                      const widthPct = Math.max(1.5, Math.min(100 - leftPct, (span.durationMs / totalMs) * 100));
-                      const isSelected = span.spanId === selectedSpanId;
-                      const isError = span.statusCode === 'Error';
-                      return (
-                        <div
-                          key={span.spanId}
-                          role="button"
-                          tabIndex={0}
-                          data-testid={`waterfall-span-${span.spanId}`}
-                          onClick={() => setSelectedSpanId(span.spanId)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') setSelectedSpanId(span.spanId);
-                          }}
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'minmax(220px, 42%) 1fr',
-                            alignItems: 'center',
-                            gap: 12,
-                            padding: '6px 8px',
-                            borderRadius: 6,
-                            cursor: 'pointer',
-                            background: isSelected ? 'var(--pt-selected-row)' : 'var(--pt-bg-surface)',
-                            border: isSelected ? '1px solid var(--pt-accent)' : '1px solid var(--pt-border)',
-                          }}
-                        >
-                          <div style={{ paddingLeft: depth * 14, overflow: 'hidden' }}>
-                            <Space size={6} style={{ maxWidth: '100%' }}>
-                              <Tag color={isError ? 'red' : 'blue'} style={{ margin: 0 }}>
-                                {span.serviceName}
-                              </Tag>
-                              <Typography.Text ellipsis style={{ fontWeight: isSelected ? 600 : 400 }}>
-                                {span.spanName}
-                              </Typography.Text>
-                            </Space>
-                          </div>
-                          <div style={{ position: 'relative', height: 20, background: 'var(--pt-bg-subtle)', borderRadius: 4 }}>
-                            <div
-                              style={{
-                                position: 'absolute',
-                                left: `${leftPct}%`,
-                                width: `${widthPct}%`,
-                                top: 2,
-                                height: 16,
-                                borderRadius: 3,
-                                background: serviceColor(span.serviceName, isError),
-                              }}
-                            />
-                            <span
-                              className="pt-num"
-                              style={{
-                                position: 'absolute',
-                                right: 6,
-                                top: 1,
-                                fontSize: 11,
-                                color: 'var(--pt-text-secondary)',
-                              }}
-                            >
-                              {span.durationMs.toFixed(2)} ms
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </Space>
-                </Card>
-              </Space>
-            </Col>
+              <Col xs={24} lg={9}>
+                <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                  <SpanInspector span={selectedSpan} />
+                  <TraceProfilingPanel
+                    profile={traceProfileQuery.data}
+                    isLoading={traceProfileQuery.isLoading}
+                    error={traceProfileQuery.error}
+                    serviceName={selectedSpan?.serviceName}
+                    onRetry={() => void traceProfileQuery.refetch()}
+                  />
+                </Space>
+              </Col>
+            </Row>
 
-            {/* Span Details */}
-            <Col xs={24} lg={9}>
-              <Card size="small" title="Span Details">
-                {!selectedSpan ? (
-                  <Empty description="Select a span in the Flame Graph or Waterfall" />
-                ) : (
-                  <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                    <Descriptions size="small" column={1} bordered>
-                      <Descriptions.Item label="Operation">{selectedSpan.spanName}</Descriptions.Item>
-                      <Descriptions.Item label="Service">{selectedSpan.serviceName}</Descriptions.Item>
-                      <Descriptions.Item label="Kind">{selectedSpan.spanKind}</Descriptions.Item>
-                      <Descriptions.Item label="Status">
-                        <Tag color={selectedSpan.statusCode === 'Error' ? 'red' : 'green'}>
-                          {selectedSpan.statusCode}
-                        </Tag>
-                        {selectedSpan.statusMessage && (
-                          <Typography.Text type="danger"> {selectedSpan.statusMessage}</Typography.Text>
-                        )}
-                      </Descriptions.Item>
-                      <Descriptions.Item label="Timing">
-                        +{selectedSpan.offsetMs.toFixed(2)} ms offset · {selectedSpan.durationMs.toFixed(2)} ms duration
-                      </Descriptions.Item>
-                      <Descriptions.Item label="Span ID">
-                        <code>{selectedSpan.spanId}</code>
-                      </Descriptions.Item>
-                    </Descriptions>
-
-                    {httpAttrs.length > 0 && (
-                      <Card size="small" title="HTTP Attributes" type="inner">
-                        <Descriptions size="small" column={1}>
-                          {httpAttrs.map(([k, v]) => (
-                            <Descriptions.Item key={k} label={k}>
-                              <code>{v}</code>
-                            </Descriptions.Item>
-                          ))}
-                        </Descriptions>
-                      </Card>
-                    )}
-
-                    {dbAttrs.length > 0 && (
-                      <Card size="small" title="Database / SQL Attributes" type="inner">
-                        <Descriptions size="small" column={1}>
-                          {dbAttrs.map(([k, v]) => (
-                            <Descriptions.Item key={k} label={k}>
-                              <code>{v}</code>
-                            </Descriptions.Item>
-                          ))}
-                        </Descriptions>
-                      </Card>
-                    )}
-
-                    {selectedSpan.events.length > 0 && (
-                      <Card size="small" title={`Events & Exceptions (${selectedSpan.events.length})`} type="inner">
-                        <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                          {selectedSpan.events.map((ev, idx) => (
-                            <Card key={`${ev.name}-${idx}`} size="small">
-                              <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                                <Space>
-                                  <Tag color={ev.name === 'exception' ? 'red' : 'default'}>{ev.name}</Tag>
-                                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                    {ev.timestamp}
-                                  </Typography.Text>
-                                </Space>
-                                {Object.entries(ev.attributes).map(([ak, av]) => (
-                                  <div key={ak} style={{ fontSize: 12 }}>
-                                    <strong>{ak}: </strong>
-                                    <code style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{av}</code>
-                                  </div>
-                                ))}
-                              </Space>
-                            </Card>
-                          ))}
-                        </Space>
-                      </Card>
-                    )}
-
-                    <Card
-                      size="small"
-                      title="Continuous Profiling Correlation"
-                      type="inner"
-                      extra={
-                        traceProfile && (
-                          <Tag
-                            color={
-                              traceProfile.correlationMode === 'EXACT_SPAN'
-                                ? 'green'
-                                : traceProfile.correlationMode === 'TEMPORAL_WINDOW'
-                                  ? 'orange'
-                                  : 'default'
-                            }
-                          >
-                            {traceProfile.correlationLabel}
-                          </Tag>
-                        )
-                      }
-                    >
-                      {traceProfileLoading ? (
-                        <Spin size="small" />
-                      ) : !traceProfile ? (
-                        <Typography.Text type="secondary">
-                          Select a span to check correlated profiling data.
-                        </Typography.Text>
-                      ) : (
-                        <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                          <Typography.Text style={{ fontSize: 12 }}>{traceProfile.explanation}</Typography.Text>
-                          {traceProfile.topHotspots.length > 0 && (
-                            <Space direction="vertical" size={2} style={{ width: '100%' }}>
-                              {traceProfile.topHotspots.slice(0, 4).map((h) => (
-                                <div
-                                  key={h.functionName}
-                                  style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, gap: 8 }}
-                                >
-                                  <Typography.Text ellipsis style={{ maxWidth: 230 }}>
-                                    {h.functionName}
-                                  </Typography.Text>
-                                  <Tag>{h.pctOfTotal.toFixed(1)}%</Tag>
-                                </div>
-                              ))}
-                            </Space>
-                          )}
-                          <Button
-                            size="small"
-                            type="primary"
-                            ghost
-                            onClick={() => {
-                              const sp = new URLSearchParams({
-                                serviceName: selectedSpan.serviceName,
-                                traceId: selectedTraceId,
-                                from: String(traceProfile.fromMs),
-                                to: String(traceProfile.toMs),
-                              });
-                              if (traceProfile.correlationMode === 'EXACT_SPAN' && selectedSpan.spanId) {
-                                sp.set('spanId', selectedSpan.spanId);
-                              }
-                              navigate(`/profiling?${sp.toString()}`);
-                            }}
-                          >
-                            Open in Profiling Explorer
-                          </Button>
-                        </Space>
-                      )}
-                    </Card>
-
-                    <Collapse
-                      size="small"
-                      items={[
-                        {
-                          key: 'identity',
-                          label: `PulseTrace Identity (${identityAttrs.length})`,
-                          children:
-                            identityAttrs.length === 0 ? (
-                              <Typography.Text type="secondary">None</Typography.Text>
-                            ) : (
-                              <Descriptions size="small" column={1}>
-                                {identityAttrs.map(([k, v]) => (
-                                  <Descriptions.Item key={k} label={k}>
-                                    <code>{v}</code>
-                                  </Descriptions.Item>
-                                ))}
-                              </Descriptions>
-                            ),
-                        },
-                        {
-                          key: 'all-span',
-                          label: `All Span Attributes (${Object.keys(selectedSpan.spanAttributes).length})`,
-                          children: (
-                            <Descriptions size="small" column={1}>
-                              {Object.entries(selectedSpan.spanAttributes).map(([k, v]) => (
-                                <Descriptions.Item key={k} label={k}>
-                                  <code>{v}</code>
-                                </Descriptions.Item>
-                              ))}
-                            </Descriptions>
-                          ),
-                        },
-                      ]}
-                    />
-                  </Space>
-                )}
-              </Card>
-            </Col>
-          </Row>
+            <Card size="small">
+              <Tabs
+                activeKey={detailTab}
+                onChange={setDetailTab}
+                items={[
+                  {
+                    key: 'summary',
+                    label: 'Trace Summary',
+                    children: (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        Select the Correlated Logs tab or click View Logs for Trace to load point-in-time logs for this trace.
+                      </Typography.Text>
+                    ),
+                  },
+                  {
+                    key: 'logs',
+                    label: `Correlated Logs (${traceLogsQuery.data?.length ?? 0})`,
+                    children: (
+                      <TraceLogsPanel
+                        traceId={selectedTraceId}
+                        logs={traceLogsQuery.data ?? []}
+                        isLoading={traceLogsQuery.isLoading}
+                        error={traceLogsQuery.error}
+                        onRetry={() => void traceLogsQuery.refetch()}
+                      />
+                    ),
+                  },
+                ]}
+              />
+            </Card>
+          </>
         )}
 
         <Drawer
           title={`Logs for Trace ${selectedTraceId}`}
-          width={720}
+          width={760}
           open={traceLogsOpen}
           onClose={() => setTraceLogsOpen(false)}
-          extra={
-            <Button
-              size="small"
-              type="primary"
-              onClick={() => navigate(`/logs?traceId=${encodeURIComponent(selectedTraceId)}`)}
-            >
-              Open in Log Explorer
-            </Button>
-          }
         >
-          {traceLogsQuery.isLoading ? (
-            <div style={{ textAlign: 'center', padding: 32 }}>
-              <Spin />
-            </div>
-          ) : (traceLogsQuery.data ?? []).length === 0 ? (
-            <Empty description="No correlated logs found for this trace ID." />
-          ) : (
-            <Table
-              rowKey={(r, idx) => `${r.timestamp}-${r.spanId}-${idx}`}
-              dataSource={traceLogsQuery.data ?? []}
-              size="small"
-              pagination={{ pageSize: 20 }}
-              columns={[
-                {
-                  title: 'Time',
-                  dataIndex: 'timestamp',
-                  width: 170,
-                  render: (v: string) => new Date(v).toLocaleTimeString(),
-                },
-                {
-                  title: 'Severity',
-                  dataIndex: 'severityText',
-                  width: 90,
-                  render: (v: string) => (
-                    <Tag color={v === 'ERROR' || v === 'FATAL' ? 'red' : v === 'WARN' ? 'orange' : 'blue'}>
-                      {v || 'INFO'}
-                    </Tag>
-                  ),
-                },
-                { title: 'Service', dataIndex: 'serviceName', width: 130 },
-                { title: 'Message', dataIndex: 'body', ellipsis: true },
-              ]}
-            />
-          )}
+          <TraceLogsPanel
+            traceId={selectedTraceId}
+            logs={traceLogsQuery.data ?? []}
+            isLoading={traceLogsQuery.isLoading}
+            error={traceLogsQuery.error}
+            onRetry={() => void traceLogsQuery.refetch()}
+          />
         </Drawer>
       </Space>
     );
   }
 
-  const columns = [
+  const columns: VirtualTableColumn<TraceSummaryItem>[] = [
     {
-      title: 'Trace ID',
-      dataIndex: 'traceId',
-      key: 'traceId',
-      render: (traceId: string) => (
-        <Button type="link" style={{ padding: 0, fontFamily: 'monospace' }} onClick={() => openTrace(traceId)}>
-          {traceId.slice(0, 16)}…
-        </Button>
+      id: 'traceId',
+      header: 'Trace ID',
+      size: 170,
+      cell: (r) => (
+        <Typography.Text className="pt-mono" style={{ fontSize: 12, color: 'var(--pt-accent)' }}>
+          {r.traceId.slice(0, 16)}…
+        </Typography.Text>
       ),
     },
     {
-      title: 'Root Service',
-      dataIndex: 'rootServiceName',
-      key: 'rootServiceName',
-      render: (svc: string) => (
-        <Button type="link" style={{ padding: 0 }} onClick={() => navigate('/services')}>
-          {svc}
-        </Button>
+      id: 'rootServiceName',
+      header: 'Service',
+      size: 160,
+      cell: (r) => <Tag color="blue">{r.rootServiceName}</Tag>,
+    },
+    {
+      id: 'rootSpanName',
+      header: 'Operation',
+      cell: (r) => (
+        <Typography.Text ellipsis style={{ fontSize: 12 }}>
+          {r.rootSpanName}
+        </Typography.Text>
       ),
     },
     {
-      title: 'Operation',
-      dataIndex: 'rootSpanName',
-      key: 'rootSpanName',
+      id: 'environment',
+      header: 'Env',
+      size: 100,
+      cell: (r) => <Tag>{r.environment || 'default'}</Tag>,
     },
     {
-      title: 'Environment',
-      dataIndex: 'environment',
-      key: 'environment',
-      render: (env: string) => <Tag color="blue">{env || 'default'}</Tag>,
+      id: 'durationMs',
+      header: 'Duration',
+      size: 110,
+      cell: (r) => (
+        <span className="pt-num" style={{ fontWeight: 600 }}>
+          {formatDurationMs(r.durationMs)}
+        </span>
+      ),
     },
     {
-      title: 'HTTP',
-      key: 'http',
-      render: (_: unknown, record: TraceSummaryItem) =>
-        record.httpMethod || record.httpStatusCode ? (
-          <Space size={4}>
-            {record.httpMethod && <Tag>{record.httpMethod}</Tag>}
-            {record.httpStatusCode && (
-              <Tag color={Number(record.httpStatusCode) >= 500 ? 'red' : 'default'}>
-                {record.httpStatusCode}
-              </Tag>
-            )}
-          </Space>
+      id: 'spanCount',
+      header: 'Spans',
+      size: 80,
+      cell: (r) => <span className="pt-num">{r.spanCount}</span>,
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      size: 115,
+      cell: (r) =>
+        r.errorCount > 0 ? (
+          <StatusBadge status="ERROR" label={`${r.errorCount} err`} />
         ) : (
-          <Typography.Text type="secondary">—</Typography.Text>
+          <StatusBadge status="HEALTHY" label="OK" />
         ),
     },
     {
-      title: 'Spans / Errors',
-      key: 'spans',
-      render: (_: unknown, record: TraceSummaryItem) => (
-        <Space size={4}>
-          <Tag>{record.spanCount} spans</Tag>
-          {record.errorCount > 0 && <Tag color="red">{record.errorCount} err</Tag>}
-        </Space>
+      id: 'startTime',
+      header: 'Start Time',
+      size: 165,
+      cell: (r) => (
+        <span className="pt-mono" style={{ fontSize: 11, color: 'var(--pt-text-secondary)' }}>
+          {new Date(r.startTime).toLocaleString()}
+        </span>
       ),
-    },
-    {
-      title: 'Duration',
-      dataIndex: 'durationMs',
-      key: 'durationMs',
-      render: (d: number) => `${d.toFixed(2)} ms`,
-    },
-    {
-      title: 'Start Time',
-      dataIndex: 'startTime',
-      key: 'startTime',
-      render: (ts: string) => <Typography.Text type="secondary">{ts}</Typography.Text>,
     },
   ];
 
-  const items = traceSearch?.items ?? [];
-  const apiError = listError as ApiErrorPayload | null;
+  const apiError = listError as unknown as ApiErrorPayload | null;
+  const hasFilters = Boolean(serviceFilter || envFilter || statusFilter || minDurationMs || searchText);
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Card>
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-            <div>
-              <Typography.Title level={3} style={{ margin: 0 }}>
-                Trace Investigation
-              </Typography.Title>
-              <Typography.Text type="secondary">
-                Search distributed traces and inspect synchronized Flame Graph &amp; Span Waterfall
-              </Typography.Text>
-            </div>
-            <Space>
-              <Segmented<TimeRangeKey>
-                options={['15m', '1h', '6h', '24h', '7d']}
-                value={range}
-                onChange={(v) => setRange(v)}
-              />
-              <Button
-                icon={<ReloadOutlined />}
-                loading={listFetching}
-                onClick={() => {
-                  setRefreshTick((t) => t + 1);
-                  refetchList();
-                }}
-              >
-                Refresh
-              </Button>
-            </Space>
-          </div>
-
-          <Space wrap>
+      <PageHeader
+        title="Trace Investigation"
+        subtitle="Discover distributed traces, filter by service/status/duration, and inspect span waterfalls"
+        breadcrumbs={[{ label: 'Investigate' }, { label: 'Traces' }]}
+        actions={
+          <>
+            <Segmented<TimeRangeKey>
+              options={['15m', '1h', '6h', '24h', '7d']}
+              value={range}
+              onChange={(v) => setTimeRange(v)}
+            />
+            <Button
+              icon={<ReloadOutlined />}
+              loading={listFetching}
+              onClick={() => void refetchList()}
+            >
+              Refresh
+            </Button>
+          </>
+        }
+        filters={
+          <>
+            <Input
+              allowClear
+              placeholder="Trace ID or operation"
+              prefix={<SearchOutlined />}
+              style={{ width: 210 }}
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+            />
             <Input
               allowClear
               placeholder="Service name"
-              style={{ width: 180 }}
+              style={{ width: 170 }}
               value={serviceFilter}
               onChange={(e) => setServiceFilter(e.target.value)}
             />
             <Select
               allowClear
-              placeholder="Environment"
+              placeholder="All environments"
               style={{ width: 150 }}
               value={envFilter}
-              onChange={setEnvFilter}
+              onChange={(val) => setGlobalEnv(val ?? '')}
               options={environments.map((e) => ({ label: e.name, value: e.name }))}
             />
             <Select
               allowClear
               placeholder="Status"
-              style={{ width: 130 }}
+              style={{ width: 120 }}
               value={statusFilter}
               onChange={setStatusFilter}
               options={[
-                { label: 'Errors Only', value: 'ERROR' },
-                { label: 'OK Only', value: 'OK' },
+                { label: 'OK', value: 'OK' },
+                { label: 'Error', value: 'ERROR' },
               ]}
             />
             <InputNumber
+              placeholder="Min ms"
               min={0}
-              placeholder="Min duration (ms)"
-              style={{ width: 160 }}
+              style={{ width: 110 }}
               value={minDurationMs}
               onChange={(v) => setMinDurationMs(v ?? undefined)}
             />
-            <Input
-              allowClear
-              placeholder="Search trace ID, operation, route, SQL"
-              prefix={<SearchOutlined />}
-              style={{ width: 260 }}
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
+            <Select<TraceSortKey>
+              aria-label="Sort traces"
+              style={{ width: 140 }}
+              value={sortBy}
+              onChange={setSortBy}
+              options={[
+                { label: 'Newest First', value: 'startTime' },
+                { label: 'Slowest First', value: 'durationMs' },
+                { label: 'Most Spans', value: 'spanCount' },
+                { label: 'Most Errors', value: 'errorCount' },
+              ]}
             />
-          </Space>
-        </Space>
-      </Card>
+            {hasFilters && (
+              <Button
+                icon={<ClearOutlined />}
+                onClick={() => {
+                  setServiceFilter('');
+                  setGlobalEnv('');
+                  setStatusFilter(undefined);
+                  setMinDurationMs(undefined);
+                  setSearchText('');
+                }}
+              >
+                Clear Filters
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <Row gutter={[14, 14]}>
+        <Col xs={24} sm={12} xl={6}>
+          <MetricCard
+            label="Traces (Page)"
+            value={listError ? null : pageSummary.total}
+            loading={listLoading}
+            tone="accent"
+            prefix={<NodeIndexOutlined />}
+            subtext={`Limit ${PAGE_LIMIT} · Offset ${offset}`}
+          />
+        </Col>
+        <Col xs={24} sm={12} xl={6}>
+          <MetricCard
+            label="Error Traces"
+            value={listError ? null : pageSummary.errorTraces}
+            loading={listLoading}
+            tone={pageSummary.errorTraces > 0 ? 'danger' : 'success'}
+            prefix={<WarningOutlined />}
+          />
+        </Col>
+        <Col xs={24} sm={12} xl={6}>
+          <MetricCard
+            label="Max Duration"
+            value={listError ? null : pageSummary.maxDuration}
+            loading={listLoading}
+            decimals={2}
+            suffix="ms"
+            prefix={<ClockCircleOutlined />}
+          />
+        </Col>
+        <Col xs={24} sm={12} xl={6}>
+          <MetricCard
+            label="Spans (Page)"
+            value={listError ? null : pageSummary.totalSpans}
+            loading={listLoading}
+            prefix={<NodeIndexOutlined />}
+          />
+        </Col>
+      </Row>
 
       {apiError && (
         <Alert
           type="error"
           showIcon
           message="Failed to search traces"
-          description={apiError.message || 'Unable to query ClickHouse traces.'}
+          description={apiError.message || 'Unable to query traces.'}
           action={
-            <Button size="small" onClick={() => refetchList()}>
+            <Button size="small" onClick={() => void refetchList()}>
               Retry
             </Button>
           }
         />
       )}
 
-      <Card>
-        <Table<TraceSummaryItem>
-          rowKey="traceId"
-          loading={listLoading}
-          dataSource={items}
+      <Card
+        size="small"
+        title={`Trace Results (${sortedTraces.length})`}
+        extra={
+          <Space size={8}>
+            <Button
+              size="small"
+              disabled={offset === 0}
+              onClick={() => setOffset((o) => Math.max(0, o - PAGE_LIMIT))}
+            >
+              Previous
+            </Button>
+            <Button
+              size="small"
+              disabled={(traceSearch?.items.length ?? 0) < PAGE_LIMIT}
+              onClick={() => setOffset((o) => o + PAGE_LIMIT)}
+            >
+              Next
+            </Button>
+          </Space>
+        }
+      >
+        <VirtualizedTable<TraceSummaryItem>
+          data={sortedTraces}
           columns={columns}
-          scroll={{ x: 'max-content' }}
-          pagination={{ pageSize: 20, showSizeChanger: false }}
-          onRow={(record) => ({
-            onClick: () => openTrace(record.traceId),
-            style: { cursor: 'pointer' },
-          })}
-          locale={{
-            emptyText: (
-              <Empty description="No traces match your current filters.">
-                <Button onClick={() => navigate('/services')}>Back to Service Inventory</Button>
-              </Empty>
-            ),
-          }}
+          getRowId={(r) => r.traceId}
+          loading={listLoading}
+          height={480}
+          rowHeight={42}
+          ariaLabel="Traces explorer table"
+          onRowClick={(r) => openTrace(r.traceId)}
+          emptyText={
+            hasFilters
+              ? 'No traces matched the active filters.'
+              : 'No traces recorded for the selected time range.'
+          }
         />
       </Card>
     </Space>
