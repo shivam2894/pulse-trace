@@ -50,8 +50,15 @@ jobs:
             sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -qq bpftool || true
           fi
 
+      - name: Run Realistic Benchmark Unit Tests
+        run: |
+          python3 -m unittest performance/obi-realistic/test_realistic_bench_lib.py -v
+          python3 -m unittest infra/obi/test_obi_configs.py -v
+          python3 -m unittest performance/obi/test_benchmark_math.py -v
+
       - name: Execute Phase 13D-4E Realistic Benchmark
         env:
+          BENCH_ITERATIONS: '5'
           BENCH_RUN_CONFIG_VALIDATION: ${{ inputs.run_configuration_validation }}
           BENCH_RUN_CANONICAL: ${{ inputs.run_canonical_benchmark }}
           BENCH_RUN_HIGH_THROUGHPUT: ${{ inputs.run_high_throughput_benchmark }}
@@ -60,6 +67,27 @@ jobs:
         run: |
           chmod +x performance/obi-realistic/run-realistic-benchmark.sh
           ./performance/obi-realistic/run-realistic-benchmark.sh
+
+      - name: Verify Required Evidence Artifacts
+        if: always()
+        env:
+          BENCH_OUT_DIR: ${{ runner.temp }}/phase-13d-4e-realistic-benchmark
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          out_dir = os.environ["BENCH_OUT_DIR"]
+          req = [
+              "environment.json", "warmup.json", "measurement-plan.json",
+              "measurements.json", "paired-results.json", "assessment.json",
+              "tail-sampling-results.json", "red-metrics-results.json",
+              "telemetry-validation.json", "benchmark-summary.md",
+          ]
+          missing = [f for f in req if not os.path.isfile(os.path.join(out_dir, f))]
+          if missing:
+              print("MISSING REQUIRED EVIDENCE ARTIFACTS:", missing, file=sys.stderr)
+              sys.exit(1)
+          print("ALL_REQUIRED_EVIDENCE_ARTIFACTS_PRESENT")
+          PY
 
       - name: Upload Phase 13D-4E Artifacts
         if: always()

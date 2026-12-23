@@ -8,13 +8,16 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 BENCH_LIB_DIR="${REPO_ROOT}/performance/obi"
 OUT_DIR="${BENCH_OUT_DIR:-/tmp/phase-13d-4e-realistic-benchmark}"
 
-ITERATIONS="${BENCH_ITERATIONS:-3}"
+ITERATIONS="${BENCH_ITERATIONS:-5}"
 REQUEST_COUNT="${BENCH_REQUEST_COUNT:-6000}"
 CONCURRENCY="${BENCH_CONCURRENCY:-10}"
 COOLDOWN_SEC="${BENCH_COOLDOWN_SEC:-10}"
 SAMPLE_INTERVAL_SEC="${BENCH_SAMPLE_INTERVAL_SEC:-0.25}"
 MIN_SAMPLES="${BENCH_MIN_SAMPLES:-5}"
 MIN_DURATION_SEC="${BENCH_MIN_DURATION_SEC:-2.0}"
+WARMUP_MIN_STABLE="${BENCH_WARMUP_MIN_STABLE:-3}"
+WARMUP_MAX_WINDOWS="${BENCH_WARMUP_MAX_WINDOWS:-12}"
+WARMUP_SPREAD_PCT="${BENCH_WARMUP_SPREAD_PCT:-12.0}"
 
 RUN_CONFIG_VAL="${BENCH_RUN_CONFIG_VALIDATION:-true}"
 RUN_CANONICAL="${BENCH_RUN_CANONICAL:-true}"
@@ -73,6 +76,25 @@ write_preflight() {
     echo "BLOCKED: BTF or bpftool missing." >&2
     return 1
   fi
+
+  python3 - "${OUT_DIR}" "${OBI_IMAGE}" <<'PY'
+import json, os, platform, subprocess, sys
+out_dir, obi_img = sys.argv[1:3]
+env_info = {
+    "hostname": platform.node(),
+    "os": platform.system(),
+    "release": platform.release(),
+    "arch": platform.machine(),
+    "nproc": os.cpu_count(),
+    "runner_id": f"{platform.node()}:{platform.machine()}:{os.cpu_count()}",
+    "obi_image": obi_img,
+}
+try:
+    env_info["docker_version"] = subprocess.check_output(["docker", "--version"], text=True).strip()
+except Exception:
+    pass
+open(os.path.join(out_dir, "environment.json"), "w").write(json.dumps(env_info, indent=2))
+PY
 }
 
 validate_obi_configs() {
@@ -389,22 +411,101 @@ EOF
 }
 
 stop_obi_profile() {
+  docker stop -t 10 pt-rbench-obi >/dev/null 2>&1 || true
   docker rm -f pt-rbench-obi >/dev/null 2>&1 || true
+}
+
+run_jvm_warmup() {
+  echo "=== [3b/6] Dedicated JVM Steady-State Warmup (excluded from measured averages) ==="
+  PYTHONPATH="${SCRIPT_DIR}:${BENCH_LIB_DIR}" python3 - "${OUT_DIR}" "${CONCURRENCY}" "${SAMPLE_INTERVAL_SEC}" "${WARMUP_MIN_STABLE}" "${WARMUP_MAX_WINDOWS}" "${WARMUP_SPREAD_PCT}" <<'PY'
+import concurrent.futures, json, math, os, statistics, subprocess, sys, time, urllib.request
+import benchmark_lib, realistic_bench_lib
+
+out_dir, conc = sys.argv[1], int(sys.argv[2])
+sample_interval = float(sys.argv[3])
+min_stable, max_win, max_spread = int(sys.argv[4]), int(sys.argv[5]), float(sys.argv[6])
+
+cid = subprocess.check_output(["docker", "inspect", "--format", "{{.Id}}", "pt-rbench-app"], text=True).strip()
+pid = int(subprocess.check_output(["docker", "inspect", "--format", "{{.State.Pid}}", "pt-rbench-app"], text=True).strip())
+sampler = benchmark_lib.CgroupV2Sampler({"pt-rbench-app": {"cid": cid, "pid": pid}})
+
+def warmup_window(idx):
+    reqs = 3000
+    client = benchmark_lib.PooledHttpWorkerClient("127.0.0.1", 18080, timeout_sec=5.0)
+    def work():
+        lats, fails = [], 0
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=conc) as ex:
+                for ok, _, _ in ex.map(lambda i: client.get(f"/api/orders?customer=cust-{(i%50)+1}"), range(reqs)):
+                    if not ok: fails += 1
+        finally:
+            client.close_all()
+        return lats, fails
+    def work_timed():
+        lats, fails = [], 0
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=conc) as ex:
+                def hit(i):
+                    t0 = time.perf_counter()
+                    ok, _, _ = client.get(f"/api/orders?customer=cust-{(i%50)+1}")
+                    return (time.perf_counter() - t0) * 1000.0, ok
+                for lat, ok in ex.map(hit, range(reqs)):
+                    lats.append(lat)
+                    if not ok: fails += 1
+        finally:
+            client.close_all()
+        return lats, fails
+
+    win = benchmark_lib.run_sampling_window(work_timed, sampler.sample, ["pt-rbench-app"], sample_interval, 5.0)
+    lats, fails = win["work_result"]
+    lats.sort()
+    p95 = round(lats[max(0, min(len(lats)-1, math.ceil(0.95*len(lats))-1))], 3) if lats else 0.0
+    cpus = [s["containers"]["pt-rbench-app"]["cpu_pct"] for s in win["samples"]]
+    app_cpu = round(statistics.mean(cpus), 3) if cpus else 0.0
+    app_ok = False
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:18080/actuator/health", timeout=2) as r:
+            app_ok = (r.status == 200)
+    except Exception:
+        pass
+    pg_rc = subprocess.run(["docker", "exec", "pt-rbench-pg", "pg_isready", "-U", "bench_user", "-d", "pulsetrace_phase13d4e_test"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    return {
+        "app_cpu_pct": app_cpu,
+        "throughput_rps": round(reqs / win["elapsed_sec"], 2),
+        "p95_ms": p95,
+        "failed_requests": fails,
+        "app_healthy": app_ok,
+        "db_healthy": (pg_rc == 0),
+        "sample_count": len(cpus),
+    }
+
+res = realistic_bench_lib.run_warmup_until_stable(
+    warmup_window, min_stable_windows=min_stable, max_windows=max_win, max_rel_spread_pct=max_spread
+)
+open(os.path.join(out_dir, "warmup.json"), "w").write(json.dumps(res, indent=2))
+print(json.dumps({k: v for k, v in res.items() if k != "windows"}))
+if not res["warmup_ok"]:
+    sys.exit(2)
+PY
 }
 
 run_iteration() {
   local profile="$1"
   local iter="$2"
   local has_obi="$3"
+  local pair_id="$4"
+  local block="$5"
   local out_json="${OUT_DIR}/${profile}_iter_${iter}.json"
 
-  PYTHONPATH="${BENCH_LIB_DIR}" python3 - "${REQUEST_COUNT}" "${CONCURRENCY}" "${out_json}" "${profile}" "${iter}" "${has_obi}" "${SAMPLE_INTERVAL_SEC}" "${MIN_SAMPLES}" "${MIN_DURATION_SEC}" <<'PY'
-import concurrent.futures, json, math, statistics, subprocess, sys, time, urllib.request
+  PYTHONPATH="${BENCH_LIB_DIR}" python3 - "${REQUEST_COUNT}" "${CONCURRENCY}" "${out_json}" "${profile}" "${iter}" "${has_obi}" "${SAMPLE_INTERVAL_SEC}" "${MIN_SAMPLES}" "${MIN_DURATION_SEC}" "${pair_id}" "${block}" <<'PY'
+import concurrent.futures, json, math, os, platform, statistics, subprocess, sys, time, urllib.request
 import benchmark_lib
 
 reqs, conc = int(sys.argv[1]), int(sys.argv[2])
 out_path, profile, iter_num, has_obi = sys.argv[3], sys.argv[4], int(sys.argv[5]), (sys.argv[6] == "true")
 sample_interval, min_samples, min_duration = float(sys.argv[7]), int(sys.argv[8]), float(sys.argv[9])
+pair_id, block = sys.argv[10], int(sys.argv[11])
+runner_id = f"{platform.node()}:{platform.machine()}:{os.cpu_count()}"
 
 expected = ["pt-rbench-app", "pt-rbench-pg", "pt-rbench-otelcol"] + (["pt-rbench-obi"] if has_obi else [])
 specs = {}
@@ -469,7 +570,9 @@ pg_stats = subprocess.check_output(
 ).strip()
 
 res = {
-    "profile": profile, "iteration": iter_num, "has_obi": has_obi,
+    "profile": profile, "iteration": iter_num, "pair_id": pair_id, "block": block,
+    "runner_id": runner_id, "is_warmup": False, "has_obi": has_obi,
+    "window_start_ts": round(win["window_start_ts"], 3), "window_end_ts": round(win["window_end_ts"], 3),
     "total_requests": reqs, "successful_requests": oks, "failed_requests": fails, "failure_breakdown": fb,
     "reuse_stats": client.stats(), "elapsed_sec": round(elapsed, 3),
     "throughput_rps": round(reqs / elapsed, 2), "p50_ms": pct(50), "p95_ms": pct(95), "p99_ms": pct(99),
@@ -493,101 +596,112 @@ run_tail_sampling_probe() {
   if [[ -f "${OUT_DIR}/otelcol-out/telemetry.json" ]]; then
     prev_lines="$(wc -l < "${OUT_DIR}/otelcol-out/telemetry.json" | tr -d ' ')"
   fi
+  local t0 t_load t_obi_wait t_obi_stop t_col_wait
+  t0="$(date +%s)"
   start_obi_profile "${profile}" "tailprobe"
+  # 1. Generate normal, error (HTTP 500), and slow (>500ms) traces
   for _ in $(seq 1 20); do curl -s "http://127.0.0.1:18080/api/orders/error" >/dev/null || true; done
   for _ in $(seq 1 10); do curl -s "http://127.0.0.1:18080/api/orders/slow" >/dev/null || true; done
   for _ in $(seq 1 100); do curl -s "http://127.0.0.1:18080/api/orders?customer=cust-1" >/dev/null || true; done
+  t_load="$(date +%s)"
+  # 2. Keep OBI running to export spans & 2s RED metrics
   sleep 8
+  t_obi_wait="$(date +%s)"
+  # 3. Gracefully stop OBI (SIGTERM flush)
+  stop_obi_profile
+  t_obi_stop="$(date +%s)"
+  # 4. Allow Collector tail_sampling (5s decision_wait) + batch (2s) + file flush to complete
+  sleep 9
+  t_col_wait="$(date +%s)"
   if [[ -f "${OUT_DIR}/otelcol-out/telemetry.json" ]]; then
     tail -n "+$((prev_lines + 1))" "${OUT_DIR}/otelcol-out/telemetry.json" > "${OUT_DIR}/${profile}_tail_telemetry.json"
   fi
-  stop_obi_profile
+  python3 - "${OUT_DIR}/${profile}_drain_timing.json" "$((t_load - t0))" "$((t_obi_wait - t_load))" "$((t_obi_stop - t_obi_wait))" "$((t_col_wait - t_obi_stop))" <<'PY'
+import json, sys
+json.dump({"load_sec": int(sys.argv[2]), "obi_export_wait_sec": int(sys.argv[3]), "obi_graceful_stop_sec": int(sys.argv[4]), "collector_drain_wait_sec": int(sys.argv[5])}, open(sys.argv[1], "w"), indent=2)
+PY
 }
 
-echo "=== [1/5] Native Linux Preflight ==="
+echo "=== [1/6] Native Linux Preflight ==="
 write_preflight
 
 if [[ "${RUN_CONFIG_VAL}" == "true" ]]; then
-  echo "=== [2/5] OBI v1.0.0 Config & Systemd Strategy Validation ==="
+  echo "=== [2/6] OBI v1.0.0 Config & Systemd Strategy Validation ==="
   validate_obi_configs
   validate_systemd_strategy
 fi
 
-echo "=== [3/5] Building & Starting Spring Boot + PostgreSQL + Phase 5 Collector ==="
+echo "=== [3/6] Building & Starting Spring Boot + PostgreSQL + Phase 5 Collector ==="
 build_and_start_stack
+run_jvm_warmup
 
-echo "=== [4/5] Paired Realistic Benchmark (${ITERATIONS} iterations) ==="
-PROFILES=("baseline" "pre-promotion")
-if [[ "${RUN_CANONICAL}" == "true" ]]; then PROFILES+=("canonical"); fi
-if [[ "${RUN_HIGH_TP}" == "true" ]]; then PROFILES+=("high-throughput"); fi
+echo "=== [4/6] Interleaved Paired Realistic Benchmark (${ITERATIONS} blocks) ==="
+OBI_PROFILES=("pre-promotion")
+if [[ "${RUN_CANONICAL}" == "true" ]]; then OBI_PROFILES+=("canonical"); fi
+if [[ "${RUN_HIGH_TP}" == "true" ]]; then OBI_PROFILES+=("high-throughput"); fi
 
-for iter in $(seq 1 "${ITERATIONS}"); do
-  for prof in "${PROFILES[@]}"; do
-    for _ in $(seq 1 20); do curl -fsS "http://127.0.0.1:18080/api/orders?customer=cust-1" >/dev/null; done
-    if [[ "${prof}" == "baseline" ]]; then
-      run_iteration "${prof}" "${iter}" "false"
-    else
-      start_obi_profile "${prof}" "${iter}"
-      run_iteration "${prof}" "${iter}" "true"
-      stop_obi_profile
-    fi
-    sleep "${COOLDOWN_SEC}"
-  done
-done
+PYTHONPATH="${SCRIPT_DIR}" python3 - "${OUT_DIR}" "${ITERATIONS}" "${OBI_PROFILES[*]}" <<'PY'
+import json, os, sys, realistic_bench_lib
+out_dir, iters, profs = sys.argv[1], int(sys.argv[2]), sys.argv[3].split()
+plan = realistic_bench_lib.build_interleaved_plan(profs, iterations=iters)
+open(os.path.join(out_dir, "measurement-plan.json"), "w").write(json.dumps(plan, indent=2))
+PY
 
+while IFS='|' read -r prof iter has_obi pair_id block; do
+  if [[ "${has_obi}" == "false" ]]; then
+    run_iteration "${prof}" "${iter}" "false" "${pair_id}" "${block}"
+  else
+    start_obi_profile "${prof}" "${iter}"
+    run_iteration "${prof}" "${iter}" "true" "${pair_id}" "${block}"
+    stop_obi_profile
+  fi
+  sleep "${COOLDOWN_SEC}"
+done < <(python3 -c "import json; [print(f\"{x['profile']}|{x['iteration']}|{str(x['has_obi']).lower()}|{x['pair_id']}|{x['block']}\") for x in json.load(open('${OUT_DIR}/measurement-plan.json'))]")
+
+echo "=== [5/6] Tail-Sampling & Independent RED Metrics Probes ==="
 if [[ "${RUN_CANONICAL}" == "true" ]]; then run_tail_sampling_probe "canonical"; fi
 if [[ "${RUN_HIGH_TP}" == "true" ]]; then run_tail_sampling_probe "high-throughput"; fi
 
-echo "=== [5/5] Aggregating Realistic Benchmark Assessment ==="
-python3 - "${OUT_DIR}" "${ITERATIONS}" "${PROFILES[*]}" <<'PY'
-import collections, glob, json, os, statistics, sys
+echo "=== [6/6] Paired Statistical Assessment & Evidence Gates ==="
+PYTHONPATH="${SCRIPT_DIR}" python3 - "${OUT_DIR}" "${ITERATIONS}" "${OBI_PROFILES[*]}" <<'PY'
+import json, os, sys
+import realistic_bench_lib
+
 out_dir, iters, profs = sys.argv[1], int(sys.argv[2]), sys.argv[3].split()
+plan = json.load(open(os.path.join(out_dir, "measurement-plan.json")))
+measurements = []
+for step in plan:
+    p_path = os.path.join(out_dir, f"{step['profile']}_iter_{step['iteration']}.json")
+    if os.path.exists(p_path):
+        measurements.append(json.load(open(p_path)))
+open(os.path.join(out_dir, "measurements.json"), "w").write(json.dumps(measurements, indent=2))
 
-summary = {"profiles": {}, "tail_sampling_probes": {}, "acceptance_thresholds": {"cpu_overhead_pct": 2.0, "p95_overhead_pct": 2.0}}
-for p in profs:
-    runs = [json.load(open(os.path.join(out_dir, f"{p}_iter_{i}.json"))) for i in range(1, iters + 1)]
-    summary["profiles"][p] = {
-        "total_cpu_mean": round(statistics.mean(r["total_cpu_pct"] for r in runs), 3),
-        "app_cpu_mean": round(statistics.mean(r["app_cpu_pct"] for r in runs), 3),
-        "pg_cpu_mean": round(statistics.mean(r["pg_cpu_pct"] for r in runs), 3),
-        "obi_cpu_mean": round(statistics.mean(r["obi_cpu_pct"] for r in runs), 3),
-        "obi_mem_mean": round(statistics.mean(r["obi_mem_mib"] for r in runs), 2),
-        "p50_mean": round(statistics.mean(r["p50_ms"] for r in runs), 3),
-        "p95_mean": round(statistics.mean(r["p95_ms"] for r in runs), 3),
-        "p99_mean": round(statistics.mean(r["p99_ms"] for r in runs), 3),
-        "rps_mean": round(statistics.mean(r["throughput_rps"] for r in runs), 2),
-        "failed_requests": sum(r["failed_requests"] for r in runs),
-    }
+warmup = json.load(open(os.path.join(out_dir, "warmup.json")))
+paired = realistic_bench_lib.compute_paired_overhead(measurements, profs, min_valid_pairs=iters)
+open(os.path.join(out_dir, "paired-results.json"), "w").write(json.dumps(paired, indent=2))
 
-base = summary["profiles"]["baseline"]
-for p in profs:
-    if p == "baseline": continue
-    pr = summary["profiles"][p]
-    pr["cpu_overhead_pct"] = round(((pr["total_cpu_mean"] - base["total_cpu_mean"]) / base["total_cpu_mean"]) * 100.0, 2)
-    pr["app_cpu_overhead_pct"] = round(((pr["app_cpu_mean"] - base["app_cpu_mean"]) / base["app_cpu_mean"]) * 100.0, 2)
-    pr["p95_overhead_pct"] = round(((pr["p95_mean"] - base["p95_mean"]) / base["p95_mean"]) * 100.0, 2)
-    pr["throughput_change_pct"] = round(((pr["rps_mean"] - base["rps_mean"]) / base["rps_mean"]) * 100.0, 2)
-    pr["meets_2pct_target"] = (pr["cpu_overhead_pct"] < 2.0 and pr["p95_overhead_pct"] < 2.0 and pr["failed_requests"] == 0)
-
+tail_res, red_res = {}, {}
 for p in ("canonical", "high-throughput"):
     tf = os.path.join(out_dir, f"{p}_tail_telemetry.json")
     if os.path.exists(tf):
-        spans, errors, slows, metrics = 0, 0, 0, 0
-        for line in open(tf):
-            if not line.strip(): continue
-            obj = json.loads(line)
-            for rs in obj.get("resourceSpans", []):
-                for ss in rs.get("scopeSpans", []):
-                    for sp in ss.get("spans", []):
-                        spans += 1
-                        if sp.get("status", {}).get("code") == 2: errors += 1
-                        st, et = int(sp.get("startTimeUnixNano", 0)), int(sp.get("endTimeUnixNano", 0))
-                        if (et - st) >= 450_000_000: slows += 1
-            for rm in obj.get("resourceMetrics", []):
-                for sm in rm.get("scopeMetrics", []):
-                    metrics += len(sm.get("metrics", []))
-        summary["tail_sampling_probes"][p] = {"retained_spans": spans, "error_spans": errors, "slow_spans_ge_450ms": slows, "metric_records": metrics}
+        tail_res[p] = realistic_bench_lib.validate_tail_sampling_telemetry(tf, is_head_sampled=(p == "high-throughput"))
+        red_res[p] = realistic_bench_lib.validate_red_metrics(tf)
 
-open(os.path.join(out_dir, "assessment.json"), "w").write(json.dumps(summary, indent=2))
-print(json.dumps(summary, indent=2))
+open(os.path.join(out_dir, "tail-sampling-results.json"), "w").write(json.dumps(tail_res, indent=2))
+open(os.path.join(out_dir, "red-metrics-results.json"), "w").write(json.dumps(red_res, indent=2))
+open(os.path.join(out_dir, "telemetry-validation.json"), "w").write(json.dumps({"tail_sampling": tail_res, "red_metrics": red_res}, indent=2))
+
+ass = realistic_bench_lib.assess_realistic_benchmark(warmup, paired, tail_res, red_res)
+open(os.path.join(out_dir, "assessment.json"), "w").write(json.dumps(ass, indent=2))
+
+with open(os.path.join(out_dir, "benchmark-summary.md"), "w") as fp:
+    fp.write(f"# Phase 13D-4F Realistic Benchmark Summary\n\n- **Status:** {ass['status']}\n- **Evidence Valid:** {ass['evidence_valid']}\n- **Reason:** {ass['reason']}\n")
+    for p, pdata in paired["profiles"].items():
+        fp.write(f"- **{p}**: valid_pairs={pdata['valid_pairs_count']}, cpu_ov_mean={pdata['cpu_overhead_pct']['mean']}%, p95_ov_mean={pdata['p95_overhead_pct']['mean']}%, perf={ass['profile_acceptance'].get(p)}\n")
+
+print(json.dumps(ass, indent=2))
+if not ass["evidence_valid"]:
+    sys.exit(2)
+if ass["status"] == "FAIL":
+    sys.exit(1)
 PY
